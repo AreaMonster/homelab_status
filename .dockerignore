@@ -1,0 +1,5 @@
+.git
+**/config.toml
+**/data
+**/__pycache__
+**/*.pyc

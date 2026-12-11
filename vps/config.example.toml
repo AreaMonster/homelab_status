@@ -1,0 +1,29 @@
+# Dashboard on the VPS. It shows the page, keeps the history and sends alerts.
+# Your home probe does the checks inside your network and reports here.
+
+[general]
+title = "Homelab"
+listen = "0.0.0.0:8088"      # Caddy forwards to this; it isn't exposed directly
+interval = 60
+location = "VPS"             # name for checks this server runs itself
+password = "pick-a-long-password"   # the page is on the internet: keep a password on it
+
+[alerts]
+dashboard_url = "https://status.example.net"
+# Discord DMs (README, "Discord DMs"):
+# discord_bot_token = ""
+# discord_user_id = ""
+
+# One block per probe. Generate a token with:  python3 -c "import secrets; print(secrets.token_urlsafe(24))"
+# The probe's config.toml needs the same name and token under [probe].
+[[probes]]
+name = "home"
+label = "Home"
+token = "paste-a-long-random-token-here"
+
+# Optional: checks from the VPS itself, which see your services the way
+# the internet does. Handy for anything you expose publicly.
+# [[services]]
+# name = "Nextcloud from outside"
+# url = "https://cloud.example.net/status.php"
+# keyword = "installed"

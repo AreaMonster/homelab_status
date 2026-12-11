@@ -1,0 +1,6 @@
+# your settings and secrets stay on your machines
+config.toml
+plan.json
+data/
+__pycache__/
+*.pyc

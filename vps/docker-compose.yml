@@ -1,0 +1,39 @@
+# The public dashboard on a VPS, behind Caddy for automatic HTTPS.
+#
+# 1. Point a domain (for example status.example.net) at this VPS's IP.
+# 2. Put config.toml next to this file (start from config.example.toml here).
+#    The dashboard and agent folders must sit next to this one (they're built into the image).
+# 3. Run, from this folder:   DOMAIN=status.example.net docker compose up -d --build
+#
+# Caddy gets and renews the HTTPS certificate on its own. Only ports 80 and 443 are open;
+# the dashboard itself is only reachable through Caddy.
+services:
+  homelab-dash:
+    build:
+      context: ..
+      dockerfile: dashboard/Dockerfile
+    container_name: homelab-dash
+    restart: unless-stopped
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      - ./data:/data
+    environment:
+      - TZ=Etc/UTC   # your time zone, e.g. Europe/Zurich, for log timestamps
+
+  caddy:
+    image: caddy:2
+    container_name: homelab-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:?set DOMAIN, for example DOMAIN=status.example.net}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - homelab-dash
+
+volumes:
+  caddy-data:

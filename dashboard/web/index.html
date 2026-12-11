@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homelab status</title>
+<meta name="claude:search" content="A live status dashboard for a self-hosted homelab. Shows whether each service is up, its response time and uptime over a day, week or month, plus CPU, memory, disk, temperature and power for every host and UPS, with history charts and a log of alerts. Dark rack-room look, similar to Uptime Kuma or a Grafana home dashboard.">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:#241729;--panel2:#2d1f33;--line:#433148;--grid:#3a2a40;--axis:#5a4660;--ink:#fff;--mute:#c4b4cf;--rose:#ff8fa3;--dusk:#8f7aa8;
+  --good:#0aac23;--warn:#fbb315;--serious:#f18a59;--crit:#dc3c3d;--s1:#338ced;--s2:#e76624;--s3:#00a888}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;margin:0}
+h1{font-weight:300;font-size:clamp(32px,5vw,48px);line-height:1.05}
+h2{font-weight:500;font-size:22px}
+h3{font-weight:500;font-size:17px;line-height:1.25}
+a{color:var(--rose)}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{padding-bottom:8px}
+.top{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;justify-content:space-between}
+.sub{color:var(--mute);margin:8px 0 0;font-size:15px}
+.demo{display:none;margin-top:14px;padding:10px 14px;border:1px dashed var(--dusk);border-radius:10px;color:var(--mute);font-size:14px}
+.demo.on{display:block}
+button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--dusk)}
+button.sm{min-height:36px;padding:0 10px;font-size:14px}
+button.ghost{background:none}
+:focus-visible{outline:2px solid var(--rose);outline-offset:2px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:none;color:var(--mute)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--panel2);color:var(--ink);font-weight:600}
+.stats{display:flex;flex-wrap:wrap;gap:8px 40px;margin-top:22px}
+.stat b{display:block;font:300 34px/1.1 "Inter Tight",sans-serif}
+.stat.hero b{font-size:clamp(48px,7vw,64px)}
+.stat span{color:var(--mute);font-size:14px}
+main.band{padding-top:12px}
+section{margin-top:34px}
+.sechead{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:12px}
+.sechead p{margin:0;color:var(--mute);font-size:14px}
+.grp{color:var(--mute);font-size:14px;font-weight:500;margin:18px 0 8px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px 12px;display:grid;gap:8px}
+.tile.down{border-color:var(--crit);box-shadow:inset 0 0 0 1px var(--crit)}
+.tile .hd{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.tile h3 a{color:var(--ink);text-decoration:none}
+.tile h3 a:hover{text-decoration:underline;text-decoration-color:var(--rose)}
+.tile .where{color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{flex:none;display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;padding:2px 9px 2px 6px;border-radius:99px;background:#ffffff10;white-space:nowrap}
+.pill svg{width:14px;height:14px}
+.nums{display:flex;gap:18px;font-size:14px;color:var(--mute)}
+.nums b{color:var(--ink);font-weight:600;font-size:16px;margin-right:3px}
+.strip{display:flex;gap:2px;height:22px;align-items:stretch}
+.strip i{flex:1;border-radius:2px;background:#ffffff14}
+.strip i.g{background:var(--good)}.strip i.w{background:var(--warn)}.strip i.c{background:var(--crit)}
+.strip i:hover,.strip i:focus-visible{outline:2px solid var(--ink);outline-offset:0}
+.stripax{display:flex;justify-content:space-between;color:var(--mute);font-size:13px}
+.tile .ft{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.err{color:var(--rose);font-size:13px}
+.hosts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,370px),1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.card.off{border-color:var(--crit)}
+.card .hd{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;margin-bottom:12px}
+.card .meta{color:var(--mute);font-size:13px;margin-top:2px}
+.meters{display:grid;gap:9px}
+.mt{display:grid;grid-template-columns:88px minmax(0,1fr) 104px;gap:10px;align-items:center;font-size:14px}
+.mt>span:first-child{color:var(--mute)}
+.mt .v{text-align:right;font-variant-numeric:tabular-nums}
+.track{height:8px;border-radius:4px;background:#ffffff14;overflow:hidden}
+.track i{display:block;height:100%;border-radius:4px;background:var(--dusk)}
+.track i.w{background:var(--warn)}.track i.c{background:var(--crit)}
+.facts{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:12px;font-size:14px;color:var(--mute)}
+.facts b{color:var(--ink);font-weight:600}
+.chart{position:relative;margin-top:14px}
+.chart .ttl{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:14px;color:var(--mute);margin-bottom:4px;flex-wrap:wrap}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{display:inline-block;width:14px;height:2px;border-radius:1px}
+svg.plot{display:block;width:100%;overflow:visible;transition:opacity .2s}
+svg.plot.busy{opacity:.5}
+svg.plot text{fill:var(--mute);font:12px Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+svg.plot text.lab{font-size:12px;fill:var(--ink)}
+.tip{position:absolute;pointer-events:none;background:#120a15f2;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;z-index:5;min-width:120px;display:none;box-shadow:0 8px 20px #0008}
+.tip.on{display:block}
+.tip .when{color:var(--mute);margin-bottom:4px}
+.tip .row{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.tip .row i{width:12px;height:2px;border-radius:1px;flex:none}
+.tip .row b{font-weight:600}
+.tip .row span{color:var(--mute)}
+details.tbl{margin-top:6px;font-size:13px;color:var(--mute)}
+details.tbl summary{cursor:pointer;min-height:32px;display:flex;align-items:center}
+details.tbl .scroll{max-height:220px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-weight:500;color:var(--mute);padding:4px 6px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+td{padding:4px 6px;border-bottom:1px solid #2f2234;color:var(--ink)}
+.disks{margin-top:8px;font-size:13px;color:var(--mute)}
+.ups{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,370px),1fr));gap:14px}
+.events{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.events li{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px 4px;border-bottom:1px solid #2f2234}
+.events li svg{width:18px;height:18px;margin-top:2px}
+.events small{display:block;color:var(--mute);font-size:13px}
+.events time{color:var(--mute);font-size:13px;white-space:nowrap}
+.empty{color:var(--mute)}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(760px,94vw)}
+dialog::backdrop{background:#000a}
+dialog .hd{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+dialog .bigstrip{height:28px;margin-top:6px}
+.paste textarea{width:100%;min-height:140px;font:13px ui-monospace,monospace;background:#150b19;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px}
+footer{color:var(--mute);font-size:13px;padding-top:0}
+.locs{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.locs button{display:inline-flex;align-items:center;gap:8px;min-height:40px;font-size:14px;font-weight:500;color:var(--mute);background:none}
+.locs button svg{width:14px;height:14px}
+.locs button[aria-pressed=true]{background:var(--panel2);color:var(--ink);border-color:var(--dusk)}
+.locs small{font-weight:400;color:var(--mute)}
+.loc{display:inline-block;font-size:12px;font-weight:600;color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:0 6px;margin-right:6px;vertical-align:1px}
+.health{margin-top:12px;display:grid;gap:4px;font-size:14px}
+.health div{display:flex;align-items:center;gap:8px}
+.health svg{width:14px;height:14px;flex:none}
+.health .d{color:var(--mute)}
+details.more{margin-top:10px;font-size:14px;color:var(--mute)}
+details.more summary{cursor:pointer;min-height:32px;display:flex;align-items:center;gap:8px}
+details.more summary svg{width:14px;height:14px}
+.guests{margin-top:14px}
+.guests .gh{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--mute);margin-bottom:4px}
+.guests table td:first-child{width:22px}
+.guests td svg{width:13px;height:13px;vertical-align:-2px}
+.guests tr.off td{color:var(--mute)}
+.note{color:var(--mute);font-size:13px;margin-top:8px}
+@media(max-width:600px){.mt{grid-template-columns:76px minmax(0,1fr) 96px}.stats{gap:8px 24px}}
+@media(prefers-reduced-motion:reduce){svg.plot{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1 id="title">Homelab status</h1>
+      <p class="sub" id="headline">Loading…</p>
+    </div>
+    <div class="seg rng" role="group" aria-label="Time range" id="range">
+      <button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
+    </div>
+  </div>
+  <div class="demo" id="demo">Showing example data for a sample lab. Run the collector on your network and open its address to see your own services.</div>
+  <div class="locs" id="locs" role="group" aria-label="Show one place" hidden></div>
+  <div class="stats" id="stats"></div>
+</div></header>
+
+<main class="band"><div class="wrap">
+  <section id="svcSec" style="margin-top:8px">
+    <div class="sechead"><h2>Services</h2><p id="svcNote"></p></div>
+    <div id="services"></div>
+  </section>
+  <section>
+    <div class="sechead"><h2>Hosts</h2><p id="hostNote"></p></div>
+    <div class="hosts" id="hosts"></div>
+  </section>
+  <section id="upsSec" hidden>
+    <div class="sechead"><h2>Power backup</h2></div>
+    <div class="ups" id="upsList"></div>
+  </section>
+  <section>
+    <div class="sechead"><h2>Recent alerts</h2><p id="alertNote"></p></div>
+    <ul class="events" id="events"></ul>
+  </section>
+</div></main>
+<footer class="band"><div class="wrap" id="foot"></div></footer>
+
+<dialog id="svcDlg" aria-labelledby="dlgTitle">
+  <div class="hd"><div><h2 id="dlgTitle"></h2><p class="sub" id="dlgSub"></p></div><button class="ghost sm" id="dlgClose">Close</button></div>
+  <div class="seg rng" role="group" aria-label="Time range" style="margin-top:12px">
+    <button class="sm" data-r="24h">24 hours</button><button class="sm" data-r="7d">7 days</button><button class="sm" data-r="30d">30 days</button>
+  </div>
+  <div id="dlgBody"></div>
+</dialog>
+<div class="tip" id="stripTip" role="tooltip"></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SERIES=['var(--s1)','var(--s2)','var(--s3)'];
+const RANGE_SPAN={'24h':86400,'7d':7*86400,'30d':30*86400};
+const ICON={
+  up:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--good)"/><path d="M4.6 8.3l2.2 2.2 4.6-4.8" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--crit)"/><path d="M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  warn:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l7 12.5H1z" fill="var(--warn)"/><path d="M8 6v3.6" stroke="#0b0b0b" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="11.8" r=".95" fill="#0b0b0b"/></svg>',
+  unk:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--mute)" stroke-width="1.6"/></svg>'
+};
+const pill=(kind,label)=>`<span class="pill">${ICON[kind]}${esc(label)}</span>`;
+
+let state=null,full=null,range='24h',demo=false,histCache={},openDlg=null,loc='';
+try{const r=localStorage.getItem('homelab-dash-range');if(RANGE_SPAN[r])range=r;}catch(_){}
+
+// ---------- formatting ----------
+const fmtMs=v=>v==null?'–':v<10?v.toFixed(1)+' ms':Math.round(v)+' ms';
+const fmtPct=(v,d=0)=>v==null?'–':v.toFixed(d)+'%';
+const fmtUp=v=>v==null?'–':v>=99.995?'100%':v>=99?v.toFixed(2)+'%':v.toFixed(1)+'%';
+const fmtGB=b=>b==null?'–':b>=1e12?(b/1e12).toFixed(1)+' TB':b<10e9?(b/1e9).toFixed(1)+' GB':Math.round(b/1e9)+' GB';
+const fmtDur=s=>{if(s==null)return '–';s=Math.max(0,s);if(s<90)return Math.round(s)+' s';if(s<5400)return Math.round(s/60)+' min';if(s<172800)return (s/3600).toFixed(s<36000?1:0)+' h';return Math.round(s/86400)+' days';};
+const fmtTime=(ts,withDay)=>new Date(ts*1000).toLocaleString([],withDay?{weekday:'short',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
+const fmtWhen=(ts,span)=>new Date(ts*1000).toLocaleString([],span>86400*2?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{weekday:'short',hour:'2-digit',minute:'2-digit'});
+const ago=ts=>ts?fmtDur(nowS()-ts)+' ago':'never';
+const nowS=()=>Math.floor(Date.now()/1000);
+const sev=(v,warn)=>v==null?'':v>=warn?'c':v>=warn-10?'w':'';
+
+// ---------- data access ----------
+async function getJSON(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(r.status);if(!(r.headers.get('content-type')||'').includes('json'))throw new Error('not json');return r.json();}
+async function loadState(){
+  if(demo){full=DEMO.state();return;}
+  try{full=await getJSON('api/state');}
+  catch(e){if(!full){demo=true;$('#demo').classList.add('on');full=DEMO.state();}else{$('#headline').textContent='Lost contact with the collector. Retrying…';throw e;}}
+}
+async function history(type,id){
+  const k=type+'|'+id+'|'+range,c=histCache[k];
+  if(c&&Date.now()-c.at<55000)return c.d;
+  const d=demo?DEMO.history(type,id,range):await getJSON(`api/history?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}&range=${range}`);
+  histCache[k]={at:Date.now(),d};return d;
+}
+
+// ---------- chart ----------
+// One-axis line chart drawn at its own width: hairline grid, 2px lines, end dots with a
+// surface ring, crosshair + tooltip listing every series, arrow keys to step, and a table view.
+function lineChart(box,{d,series,unit,yMax,fmt,label,h=150}){
+  box.innerHTML='';
+  const ttl=document.createElement('div');ttl.className='ttl';
+  const name=document.createElement('span');name.textContent=label;ttl.append(name);
+  if(series.length>1){const lg=document.createElement('span');lg.className='legend';for(const s of series){const e=document.createElement('span');const i=document.createElement('i');i.style.background=s.color;e.append(i,document.createTextNode(s.name));lg.append(e);}ttl.append(lg);}
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.classList.add('plot');svg.setAttribute('tabindex','0');svg.setAttribute('role','img');
+  const tip=document.createElement('div');tip.className='tip';
+  const det=document.createElement('details');det.className='tbl';det.innerHTML='<summary>Data table</summary><div class="scroll"></div>';
+  box.append(ttl,svg,tip,det);
+  const t=d.t||[],span=RANGE_SPAN[d.range]||86400,to=nowS(),from=to-span;
+  const vals=series.flatMap(s=>(d[s.key]||[]).filter(v=>v!=null));
+  svg.setAttribute('aria-label',`${label}, ${d.range}. ${series.map(s=>{const a=(d[s.key]||[]).filter(v=>v!=null);return a.length?`${s.name} latest ${fmt(a[a.length-1])}`:`${s.name} no data`;}).join('. ')}.`);
+  det.addEventListener('toggle',()=>{if(!det.open)return;const rows=t.map((ts,i)=>`<tr><td>${esc(fmtWhen(ts,span))}</td>${series.map(s=>`<td>${esc(fmt(d[s.key][i]))}</td>`).join('')}</tr>`).reverse().join('');det.querySelector('.scroll').innerHTML=`<table><thead><tr><th>Time</th>${series.map(s=>`<th>${esc(s.name)}</th>`).join('')}</tr></thead><tbody>${rows||'<tr><td>No data yet</td></tr>'}</tbody></table>`;});
+  let top=yMax;
+  if(top==null){const rough=Math.max(...vals,0.4)*1.1/4,p=10**Math.floor(Math.log10(rough)),step=[1,2,2.5,5,10].map(m=>m*p).find(x=>x>=rough);top=step*4;}
+  let idx=null;
+  const draw=()=>{
+    const W=Math.max(240,box.clientWidth),M={l:44,r:series.length>1?72:14,t:8,b:22},pw=W-M.l-M.r,ph=h-M.t-M.b;
+    svg.setAttribute('viewBox',`0 0 ${W} ${h}`);svg.setAttribute('height',h);
+    const X=ts=>M.l+(ts-from)/(to-from)*pw,Y=v=>M.t+ph-(Math.min(v,top)/top)*ph;
+    let g='';
+    for(let k=0;k<=4;k++){const v=top*k/4,y=Y(v);g+=`<line x1="${M.l}" x2="${M.l+pw}" y1="${y}" y2="${y}" stroke="${k?'var(--grid)':'var(--axis)'}" stroke-width="1"/><text x="${M.l-6}" y="${y+4}" text-anchor="end">${esc(fmt(v,true))}</text>`;}
+    for(const k of timeTicks(from,to,pw)){const x=X(k.t);if(x<M.l+16||x>M.l+pw-16)continue;g+=`<text x="${x}" y="${h-5}" text-anchor="middle">${esc(k.label)}</text>`;}
+    const gap=(d.bucket||300)*2.5,ends=[];
+    series.forEach(s=>{const a=d[s.key]||[];let p='',last=null;
+      a.forEach((v,i)=>{if(v==null){last=null;return;}const x=X(t[i]).toFixed(1),y=Y(v).toFixed(1);p+=(last!=null&&t[i]-t[last]<=gap?'L':'M')+x+' '+y;last=i;});
+      g+=`<path d="${p}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      for(let i=a.length-1;i>=0;i--)if(a[i]!=null){ends.push({s,x:X(t[i]),y:Y(a[i])});break;}});
+    for(const e of ends)g+=`<circle cx="${e.x}" cy="${e.y}" r="4" fill="${e.s.color}" stroke="var(--panel)" stroke-width="2"/>`;
+    if(series.length>1){const placed=[];for(const e of [...ends].sort((a,b)=>a.y-b.y)){if(placed.some(y=>Math.abs(y-e.y)<14))continue;placed.push(e.y);g+=`<text class="lab" x="${M.l+pw+10}" y="${e.y+4}">${esc(e.s.name)}</text>`;}}
+    if(!t.length)g+=`<text x="${M.l+pw/2}" y="${M.t+ph/2}" text-anchor="middle">No data for this range yet</text>`;
+    if(idx!=null&&t[idx]!=null){const x=X(t[idx]);g+=`<line x1="${x}" x2="${x}" y1="${M.t}" y2="${M.t+ph}" stroke="var(--mute)" stroke-width="1"/>`;
+      series.forEach(s=>{const v=d[s.key][idx];if(v!=null)g+=`<circle cx="${x}" cy="${Y(v)}" r="4" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>`;});}
+    g+=`<rect x="${M.l}" y="0" width="${pw}" height="${h}" fill="transparent"/>`;
+    svg.innerHTML=g;svg._geo={X,M,pw,W};
+  };
+  const show=i=>{idx=i;draw();if(i==null){tip.classList.remove('on');return;}
+    tip.innerHTML='';const w=document.createElement('div');w.className='when';w.textContent=fmtWhen(t[i],span);tip.append(w);
+    for(const s of series){const r=document.createElement('div');r.className='row';const k=document.createElement('i');k.style.background=s.color;const b=document.createElement('b');b.textContent=fmt(d[s.key][i]);const n=document.createElement('span');n.textContent=s.name;r.append(k,b);if(series.length>1)r.append(n);tip.append(r);}
+    const x=svg._geo.X(t[i]);tip.classList.add('on');const tw=tip.offsetWidth;tip.style.left=Math.max(0,Math.min(x+12,svg._geo.W-tw))+'px';tip.style.top=(ttl.offsetHeight+6)+'px';};
+  const nearest=cx=>{if(!t.length)return null;const r=svg.getBoundingClientRect(),g=svg._geo,ts=(cx-r.left)/r.width*g.W;let best=0,bd=1e18;t.forEach((v,i)=>{const dd=Math.abs(g.X(v)-ts);if(dd<bd){bd=dd;best=i;}});return best;};
+  svg.addEventListener('pointermove',e=>show(nearest(e.clientX)));
+  svg.addEventListener('pointerleave',()=>show(null));
+  svg.addEventListener('blur',()=>show(null));
+  svg.addEventListener('keydown',e=>{if(!t.length)return;if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(Math.max(0,Math.min(t.length-1,(idx??t.length)+(e.key==='ArrowLeft'?-1:1))));}if(e.key==='Escape')show(null);});
+  draw();
+  const ro=new ResizeObserver(()=>draw());ro.observe(box);box._ro?.disconnect();box._ro=ro;
+}
+
+// x-axis ticks on whole local hours or midnights, as many as fit the width
+function timeTicks(from,to,pw){
+  const span=to-from,maxN=Math.max(2,Math.floor(pw/64)),H=3600,D=86400;
+  const step=[H,2*H,3*H,6*H,12*H,D,2*D,7*D,14*D].find(s=>span/s<=maxN)||14*D;
+  const d=new Date(from*1000),out=[];d.setMinutes(0,0,0);
+  if(step>=D)d.setHours(24,0,0,0);
+  else while(d.getTime()/1000<from||d.getHours()%(step/H))d.setHours(d.getHours()+1);
+  while(d.getTime()/1000<=to){const t=d.getTime()/1000,mid=d.getHours()===0;
+    out.push({t,label:step<D?(mid?d.toLocaleDateString([],{weekday:'short'}):d.toLocaleTimeString([],{hour:'numeric'})):d.toLocaleDateString([],span<=8*D?{weekday:'short'}:{month:'short',day:'numeric'})});
+    if(step<D)d.setHours(d.getHours()+step/H);else d.setDate(d.getDate()+step/D);}
+  return out;
+}
+const num=v=>v>=10||Number.isInteger(v)?String(Math.round(v)):v.toFixed(1);
+
+// uptime strip: one cell per bucket, coloured by share of checks that passed
+function stripHTML(cells,cls){
+  return `<div class="strip ${cls||''}">`+cells.map(c=>{const k=c.up==null?'':c.up>=0.9999?'g':c.up>=0.95?'w':'c';return `<i class="${k}" tabindex="0" data-t="${c.t}" data-up="${c.up??''}" data-ms="${c.ms??''}" data-b="${c.b||3600}"></i>`;}).join('')+'</div>';
+}
+document.addEventListener('pointerover',e=>stripTip(e.target));
+document.addEventListener('focusin',e=>stripTip(e.target));
+document.addEventListener('pointerout',e=>{if(e.target.matches?.('.strip i'))$('#stripTip').classList.remove('on');});
+document.addEventListener('focusout',e=>{if(e.target.matches?.('.strip i'))$('#stripTip').classList.remove('on');});
+function stripTip(el){
+  if(!el.matches?.('.strip i'))return;const tip=$('#stripTip'),t=+el.dataset.t,b=+el.dataset.b,up=el.dataset.up,ms=el.dataset.ms;
+  const host=el.closest('dialog')||document.body;if(tip.parentElement!==host)host.append(tip);
+  tip.innerHTML='';const w=document.createElement('div');w.className='when';w.textContent=`${fmtWhen(t,b>3600?8*86400:86400)} to ${fmtTime(t+b)}`;
+  const r=document.createElement('div');r.className='row';const v=document.createElement('b');
+  v.textContent=up===''?'No checks':`${fmtUp(+up*100)} up`;r.append(v);tip.append(w,r);
+  if(ms!==''){const r2=document.createElement('div');r2.className='row';const s=document.createElement('span');s.textContent=`Average ${fmtMs(+ms)}`;r2.append(s);tip.append(r2);}
+  tip.classList.add('on');const rc=el.getBoundingClientRect(),hr=host===document.body?{left:-scrollX,top:-scrollY}:host.getBoundingClientRect();
+  tip.style.position=host===document.body?'absolute':'fixed';
+  const left=rc.left-hr.left+rc.width/2-tip.offsetWidth/2;
+  tip.style.left=Math.max(4,Math.min(left,(host===document.body?document.documentElement.clientWidth:hr.width)-tip.offsetWidth-4))+(host===document.body?0:hr.left)+'px';
+  tip.style.top=(rc.top-hr.top-tip.offsetHeight-8+(host===document.body?0:hr.top))+'px';
+}
+
+// ---------- render ----------
+function render(){
+  renderLocs();
+  state=loc?{...full,services:full.services.filter(x=>x.location===loc),hosts:full.hosts.filter(x=>x.location===loc),ups:full.ups.filter(x=>x.location===loc)}:full;
+  const S=state,svcs=S.services,down=svcs.filter(s=>s.up===false),hosts=S.hosts.filter(h=>h.kind!=='none');
+  const off=hosts.filter(h=>h.online===false);
+  document.title=(down.length?`(${down.length} down) `:'')+S.title+' status';
+  $('#title').textContent=S.title+' status';
+  $('#headline').textContent=!svcs.length&&!hosts.length?'Nothing configured yet. Add services and hosts to config.toml.':
+    down.length||off.length?[down.length?`${down.length} of ${svcs.length} services down`:'',off.length?`${off.length} host${off.length>1?'s':''} offline`:''].filter(Boolean).join(', ')+'.'
+    :`All ${svcs.length} services up and ${hosts.length} hosts online.`;
+  // headline stats
+  const watts=S.ups.reduce((a,u)=>a+(u.data?.watts||0),0)||S.hosts.reduce((a,h)=>a+(h.watts||0),0);
+  const upAvg=svcs.map(s=>s.uptime[range]).filter(v=>v!=null);
+  const worstDisk=Math.max(-1,...S.hosts.flatMap(h=>(h.data?.disks||[]).map(d=>d.pct||0)));
+  $('#stats').innerHTML=[
+    [`${svcs.length-down.length}/${svcs.length}`,'services up','hero'],
+    [`${hosts.length-off.length}/${hosts.length}`,'hosts online'],
+    [upAvg.length?fmtUp(upAvg.reduce((a,b)=>a+b,0)/upAvg.length):'–',`average uptime, last ${rangeName()}`],
+    [watts?Math.round(watts)+' W':'–',S.ups.length?'power draw at the UPS':'power from smart plugs'],
+    [worstDisk>=0?Math.round(worstDisk)+'%':'–','fullest disk'],
+  ].map(([b,s,c])=>`<div class="stat ${c||''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+  renderServices();renderHosts();renderUps();renderEvents();
+  $('#foot').textContent=(demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.';
+}
+// one button per place (this server, each probe): shows whether it's reporting, and filters the page
+function renderLocs(){
+  const L=(full.locations||[]).filter(l=>l.name),box=$('#locs');
+  box.hidden=L.length<2;if(L.length<2){loc='';return;}
+  if(loc&&!L.some(l=>l.name===loc))loc='';
+  const btn=(name,label,icon,sub)=>`<button data-loc="${esc(name)}" aria-pressed="${loc===name}">${icon||''}${esc(label)}${sub?` <small>${esc(sub)}</small>`:''}</button>`;
+  box.innerHTML=btn('','Everywhere')+L.map(l=>btn(l.name,l.name,l.ok?ICON.up:ICON.down,
+    l.kind==='server'?'this server':!l.last?'never reported':l.ok?`reported ${ago(l.last)}`:`silent for ${fmtDur(nowS()-l.last)}`)).join('');
+}
+$('#locs').addEventListener('click',e=>{const b=e.target.closest('[data-loc]');if(!b)return;loc=b.dataset.loc;render();});
+const multiLoc=()=>(full?.locations||[]).filter(l=>l.name).length>1&&!loc;
+const locTag=x=>multiLoc()&&x.location?`<span class="loc">${esc(x.location)}</span>`:'';
+const safeUrl=u=>/^https?:\/\//i.test(u||'')?u:'';
+const staleTxt=x=>`No data: ${x.location||'the probe'} stopped reporting`;
+
+const rangeName=()=>({'24h':'24 hours','7d':'7 days','30d':'30 days'})[range];
+
+function renderServices(){
+  const S=state,groups={};
+  for(const s of S.services)(groups[s.group||'']??=[]).push(s);
+  const names=Object.keys(groups).sort((a,b)=>(a===''?1:0)-(b===''?1:0)||a.localeCompare(b));
+  const tile=s=>{
+    const st=s.stale?pill('unk','No data'):s.up===true?pill('up','Up'):s.up===false?pill('down','Down'):pill('unk','Waiting');
+    const nm=safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.name)}</a>`:esc(s.name);
+    const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
+    return `<article class="tile ${s.up===false?'down':''}">
+      <div class="hd"><div><h3>${nm}</h3><div class="where" title="${esc(where)}">${locTag(s)}${esc(where)}</div></div>${st}</div>
+      <div class="nums"><span><b>${esc(fmtMs(s.ms).replace(' ms',''))}</b>ms</span><span><b>${esc(fmtUp(s.uptime[range]))}</b>up, ${esc(rangeName())}</span></div>
+      ${stripHTML(s.hours.map(h=>({...h,b:3600})))}
+      <div class="stripax"><span>24 h ago</span><span>now</span></div>
+      <div class="ft">${s.stale?`<span class="empty" style="font-size:13px">${esc(staleTxt(s))}</span>`:s.up===false?`<span class="err">${esc(s.err||'No response')} · since ${esc(fmtTime(s.since))}</span>`:`<span class="empty" style="font-size:13px">${s.since?(s.up?'Up':'Down')+' for '+esc(fmtDur(nowS()-s.since)):''}</span>`}
+      <button class="sm ghost" data-hist="${esc(s.id)}">History</button></div></article>`;};
+  $('#services').innerHTML=S.services.length?names.map(g=>(names.length>1||g?`<h3 class="grp">${esc(g||'Other')}</h3>`:'')+`<div class="tiles">${groups[g].map(tile).join('')}</div>`).join(''):'<p class="empty">No services yet. Add [[services]] to config.toml, or import them from the planner.</p>';
+  $('#svcNote').textContent='Click a name to open the service. Each bar segment is one hour.';
+}
+
+function meter(label,pct,warn,valTxt){const k=sev(pct,warn);return `<div class="mt"><span>${esc(label)}</span><span class="track" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct??0}"><i class="${k}" style="width:${Math.min(100,pct||0)}%"></i></span><span class="v">${k==='c'?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}${esc(valTxt)}</span></div>`;}
+function renderHosts(){
+  const box=$('#hosts');const keep={};for(const c of box.querySelectorAll('[data-chart]'))keep[c.dataset.chart]=c;
+  box.innerHTML=state.hosts.map(h=>{
+    const d=h.data||{},disks=d.disks||[],worst=disks.reduce((a,x)=>!a||(x.pct||0)>(a.pct||0)?x:a,null);
+    const st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
+    const nm=safeUrl(h.link)?`<a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener" style="color:var(--ink)">${esc(h.name)}</a>`:esc(h.name);
+    const prof={proxmox:'Proxmox host'+(d.pve_version?' '+d.pve_version:''),baremetal:'Bare metal',vm:d.virt&&!['vm','kvm','qemu','vmware','oracle','microsoft','xen','parallels'].includes(d.virt)?'Container ('+d.virt+')':'Virtual machine'}[d.profile];
+    const kindTxt=prof||{agent:'agent',exporter:'node_exporter',local:'this machine',ping:'ping only',none:'power only'}[h.kind];
+    const meta=[kindTxt,d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.stale?staleTxt(h):h.online===false?h.err||'no answer':''].filter(Boolean).join(' · ');
+    const rich=['agent','exporter','local'].includes(h.kind);
+    return `<article class="card ${h.online===false?'off':''}">
+      <div class="hd"><div><h3>${nm}</h3><div class="meta">${locTag(h)}${esc(meta)}</div></div>${st}</div>
+      ${rich&&h.online!==false?`<div class="meters">
+        ${meter('CPU',d.cpu_pct,90,fmtPct(d.cpu_pct))}
+        ${meter('Memory',d.mem_pct,95,d.mem_total?`${fmtGB(d.mem_used).replace(/ [GT]B$/,'')} / ${fmtGB(d.mem_total)}`:fmtPct(d.mem_pct))}
+        ${worst?meter(disks.length>1?'Fullest disk':'Disk',worst.pct,h.disk_warn,fmtPct(worst.pct)):''}
+      </div>
+      ${disks.length>1?`<div class="disks">${disks.map(x=>`${esc(x.mount)} ${esc(fmtPct(x.pct))} of ${esc(fmtGB(x.total))}`).join(' · ')}</div>`:''}`:''}
+      <div class="facts">
+        ${d.temp_c!=null?`<span>${d.temp_c>=h.temp_warn?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}<b>${Math.round(d.temp_c)} °C</b> CPU</span>`:''}
+        ${h.watts!=null?`<span><b>${Math.round(h.watts)} W</b> at the plug</span>`:''}
+        ${d.load1!=null?`<span><b>${d.load1.toFixed(2)}</b> load${d.cores?' on '+d.cores+' cores':''}</span>`:''}
+        ${h.ping!=null?`<span><b>${esc(fmtMs(h.ping))}</b> ping</span>`:''}
+      </div>
+      ${h.online!==false&&!h.stale?healthHTML(h,d)+guestsHTML(d):''}
+      ${d.pve_error||d.note?`<div class="note">${esc(d.pve_error||d.note)}</div>`:''}
+      <div class="chart" data-chart="${esc(h.id)}|pct"></div>
+      <div class="chart" data-chart="${esc(h.id)}|temp" hidden></div>
+      <div class="chart" data-chart="${esc(h.id)}|watts" hidden></div>
+    </article>`;}).join('')||'<p class="empty">No hosts yet. Add [[hosts]] to config.toml.</p>';
+  $('#hostNote').textContent='Charts show the selected range. Hover or use arrow keys for exact values.';
+  // reuse already-drawn charts so a refresh doesn't flash
+  for(const c of box.querySelectorAll('[data-chart]'))if(keep[c.dataset.chart]&&keep[c.dataset.chart]._range===range){c.replaceWith(keep[c.dataset.chart]);}
+  drawHostCharts();
+}
+// disk health (SMART, ZFS, RAID, quorum): problems up front, the rest folded away
+function healthHTML(h,d){
+  const items=d.health||[],drives=(d.drives||[]).filter(x=>x.temp_c!=null);
+  if(!items.length&&!drives.length)return '';
+  const bad=items.filter(x=>!x.ok),good=items.filter(x=>x.ok);
+  const row=x=>`<div>${x.ok?ICON.up:ICON.down}<span>${esc(x.name)}</span><span class="d">${esc(x.detail||'')}</span></div>`;
+  const dt=drives.map(x=>`<div>${x.temp_c>=(h.drive_temp_warn||55)?ICON.warn:ICON.up}<span>${esc((x.dev||'').replace('/dev/',''))} ${esc(x.model||'')}</span><span class="d">${Math.round(x.temp_c)} °C${x.hours!=null?' · '+Math.round(x.hours/24).toLocaleString()+' days powered on':''}</span></div>`).join('');
+  return (bad.length?`<div class="health">${bad.map(row).join('')}</div>`:'')+
+    (good.length||dt?`<details class="more"><summary>${bad.length?'':ICON.up}${good.length?`${good.length} health check${good.length>1?'s':''} OK`:'Drives'}${drives.length?`, ${drives.length} drive${drives.length>1?'s':''}`:''}</summary><div class="health">${good.map(row).join('')}${dt}</div></details>`:'');
+}
+// Proxmox guests: running first, compact table
+function guestsHTML(d){
+  const g=d.guests;if(!g||!g.length)return '';
+  const run=g.filter(x=>x.status==='running').length;
+  const rows=[...g].sort((a,b)=>(b.status==='running')-(a.status==='running')||a.id-b.id).map(x=>`<tr class="${x.status==='running'?'':'off'}"><td>${x.status==='running'?ICON.up:ICON.unk}</td><td>${esc(x.id)}</td><td>${esc(x.name||'')}<span class="empty"> ${x.type==='ct'?'CT':'VM'}</span></td><td>${x.status==='running'?esc(fmtPct(x.cpu_pct)):esc(x.status)}</td><td>${x.status==='running'&&x.maxmem?esc(fmtGB(x.mem).replace(/ [GT]B$/,'')+' / '+fmtGB(x.maxmem)):''}</td></tr>`).join('');
+  return `<div class="guests"><div class="gh"><span>VMs and containers</span><span>${run} of ${g.length} running</span></div><details class="more" ${g.length<=8?"open":""}><summary>List of ${g.length}</summary><div class="scroll"><table><thead><tr><th></th><th>ID</th><th>Name</th><th>CPU</th><th>Memory</th></tr></thead><tbody>${rows}</tbody></table></div></details></div>`;
+}
+async function drawHostCharts(){
+  for(const h of state.hosts){
+    const rich=['agent','exporter','local'].includes(h.kind);
+    let d;try{d=await history('host',h.id);}catch(_){continue;}
+    const get=k=>document.querySelector(`[data-chart="${CSS.escape(h.id+'|'+k)}"]`);
+    const has=k=>(d[k]||[]).some(v=>v!=null);
+    const box=get('pct');
+    if(rich&&box&&!['cpu','mem','disk'].some(has))box.hidden=true;
+    else if(rich&&box){lineChart(box,{d,label:'Usage',unit:'%',yMax:100,fmt:(v,ax)=>v==null?'–':ax?v+'%':v.toFixed(1)+'%',series:[{key:'cpu',name:'CPU',color:SERIES[0]},{key:'mem',name:'Memory',color:SERIES[1]},{key:'disk',name:'Disk',color:SERIES[2]}]});box._range=range;}
+    else if(box&&h.kind==='ping'){lineChart(box,{d,label:'Ping',fmt:(v,ax)=>v==null?'–':ax?num(v):fmtMs(v),series:[{key:'ping',name:'Ping',color:SERIES[0]}],h:110});box._range=range;}
+    else if(box)box.hidden=true;
+    const tb=get('temp');if(tb&&has('temp')){tb.hidden=false;lineChart(tb,{d,label:'CPU temperature',fmt:(v,ax)=>v==null?'–':ax?num(v)+'°':v.toFixed(1)+' °C',series:[{key:'temp',name:'Temperature',color:SERIES[1]}],h:110});tb._range=range;}
+    const wb=get('watts');if(wb&&has('watts')){wb.hidden=false;lineChart(wb,{d,label:'Power at the plug',fmt:(v,ax)=>v==null?'–':ax?num(v):v.toFixed(1)+' W',series:[{key:'watts',name:'Power',color:SERIES[2]}],h:110});wb._range=range;}
+  }
+}
+
+function renderUps(){
+  $('#upsSec').hidden=!state.ups.length;if(!state.ups.length)return;
+  $('#upsList').innerHTML=state.ups.map(u=>{const d=u.data||{};
+    const st=u.stale?pill('unk','No data'):u.online===false?pill('down','No contact'):d.lowbatt?pill('down','Battery low'):d.onbatt?pill('warn','On battery'):u.online?pill('up','On mains'):pill('unk','Waiting');
+    return `<article class="card"><div class="hd"><div><h3>${esc(u.name)}</h3><div class="meta">${locTag(u)}${esc([d.model,u.stale?staleTxt(u):u.err].filter(Boolean).join(' · '))}</div></div>${st}</div>
+      <div class="meters">${meter('Load',d.load,80,fmtPct(d.load))}${meter('Battery',d.charge,999,fmtPct(d.charge))}</div>
+      <div class="facts">${d.watts!=null?`<span><b>${Math.round(d.watts)} W</b> output</span>`:''}${d.runtime_s!=null?`<span><b>${fmtDur(d.runtime_s)}</b> runtime on battery</span>`:''}</div>
+      <div class="chart" data-ups="${esc(u.id)}"></div></article>`;}).join('');
+  for(const u of state.ups){const box=document.querySelector(`[data-ups="${CSS.escape(u.id)}"]`);history('ups',u.id).then(d=>{if(box)lineChart(box,{d,label:'Output power',fmt:(v,ax)=>v==null?'–':ax?num(v):Math.round(v)+' W',series:[{key:'watts',name:'Power',color:SERIES[0]}],h:110});}).catch(()=>{});}
+}
+
+function renderEvents(){
+  const ev=state.events,ch=state.alert_channels||[];
+  $('#alertNote').textContent=ch.length?'Sent to '+ch.join(', ')+'.':'No alert channel set yet, so alerts only show here.';
+  $('#events').innerHTML=ev.length?ev.map(e=>`<li>${e.level==='ok'?ICON.up:e.level==='warning'?ICON.warn:ICON.down}<div>${esc(e.title.replace(/^\S+\s/,''))}<small>${esc(e.body)}</small></div><time datetime="${new Date(e.ts*1000).toISOString()}">${esc(fmtWhen(e.ts,8*86400))}</time></li>`).join(''):'<li class="empty" style="display:block">No alerts in the last 7 days.</li>';
+}
+
+// ---------- service history dialog ----------
+async function openHistory(id){
+  const s=state.services.find(x=>x.id===id);if(!s)return;openDlg=id;
+  $('#dlgTitle').textContent=s.name;$('#dlgSub').textContent=`${s.check.toUpperCase()} check on ${s.target} · ${fmtUp(s.uptime[range])} up over the last ${rangeName()}`;
+  const body=$('#dlgBody');body.innerHTML='<p class="empty">Loading…</p>';
+  if(!$('#svcDlg').open)$('#svcDlg').showModal();
+  let d;try{d=await history('service',id);}catch(_){body.innerHTML='<p class="err">Could not load history.</p>';return;}
+  const span=RANGE_SPAN[range],n=range==='24h'?48:range==='7d'?56:60,b=span/n,start=Math.floor((nowS()-span)/b)*b+b;
+  const cells=[];for(let i=0;i<n;i++){const t0=start+i*b,ix=d.t.map((t,j)=>t>=t0&&t<t0+b?j:-1).filter(j=>j>=0);const ups=ix.map(j=>d.up[j]).filter(v=>v!=null),ms=ix.map(j=>d.ms[j]).filter(v=>v!=null);cells.push({t:t0,b,up:ups.length?ups.reduce((a,c)=>a+c,0)/ups.length:null,ms:ms.length?ms.reduce((a,c)=>a+c,0)/ms.length:null});}
+  body.innerHTML=`<div class="chart" id="dlgChart"></div><div style="margin-top:18px;font-size:14px;color:var(--mute)">Availability</div>${stripHTML(cells,'bigstrip')}<div class="stripax"><span>${esc(rangeName())} ago</span><span>now</span></div>`;
+  lineChart($('#dlgChart'),{d,label:'Response time',fmt:(v,ax)=>v==null?'–':ax?num(v):fmtMs(v),series:[{key:'ms',name:'Response time',color:SERIES[0]}],h:200});
+}
+$('#dlgClose').onclick=()=>$('#svcDlg').close();
+$('#svcDlg').addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-hist]');if(b)openHistory(b.dataset.hist);});
+
+// ---------- range + refresh ----------
+function setRange(r){range=r;try{localStorage.setItem('homelab-dash-range',r);}catch(_){}
+  for(const b of document.querySelectorAll('.rng button'))b.setAttribute('aria-pressed',b.dataset.r===r);
+  for(const s of document.querySelectorAll('svg.plot'))s.classList.add('busy');
+  render();if(openDlg)openHistory(openDlg);}
+for(const g of document.querySelectorAll('.rng'))g.addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(b)setRange(b.dataset.r);});
+for(const b of document.querySelectorAll('.rng button'))b.setAttribute('aria-pressed',b.dataset.r===range);
+
+async function refresh(){try{await loadState();render();}catch(_){}}
+setInterval(refresh,15000);
+
+// ---------- example data (used when no collector answers) ----------
+const DEMO=(()=>{
+  let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  const now=nowS(),H=3600;
+  const services=[
+    ['proxmox','Proxmox web UI','Infrastructure','pve1','http','https://10.0.10.11:8006',4],
+    ['truenas','TrueNAS web UI','Infrastructure','nas','http','https://10.0.10.20',9],
+    ['pihole','Pi-hole','Infrastructure','pi','http','http://10.0.10.53/admin',3],
+    ['npm','Nginx Proxy Manager','Infrastructure','pve1','http','http://10.0.10.11:81',6],
+    ['jellyfin','Jellyfin','Apps','pve1','http','http://10.0.10.11:8096',22],
+    ['vaultwarden','Vaultwarden','Apps','pve1','http','http://10.0.10.11:8080',11],
+    ['ha','Home Assistant','Apps','ha','http','http://10.0.20.5:8123',14],
+    ['dns','Pi-hole DNS','Infrastructure','pi','tcp','10.0.10.53:53',1.2],
+    ['public','Nextcloud from outside','Apps','','http','https://cloud.example.net',48]];
+  const hosts=[
+    ['pve1','Proxmox node 1','agent',{cpu:18,mem:61,disk:48,temp:52},64,'https://10.0.10.11:8006'],
+    ['nas','NAS (TrueNAS)','agent',{cpu:9,mem:72,disk:87,temp:44},55,'https://10.0.10.20'],
+    ['pi','Raspberry Pi (Pi-hole)','agent',{cpu:6,mem:34,disk:22,temp:49},null,''],
+    ['ha','Mini PC (Home Assistant)','agent',{cpu:11,mem:46,disk:31,temp:47},9,''],
+    ['fw','Firewall (OPNsense)','ping',{},null,''],
+    ['sw','24-port PoE switch','ping',{},null,'']];
+  // per service: Vaultwarden has been down for 14 minutes; Jellyfin had an outage yesterday
+  const downNow={vaultwarden:now-14*60},outages={jellyfin:[[now-31*H,now-30.4*H]],truenas:[[now-5.2*86400,now-5.1*86400]],ha:[[now-12*86400,now-11.9*86400]]};
+  const isUp=(id,t)=>!(downNow[id]&&t>=downNow[id])&&!(outages[id]||[]).some(([a,b])=>t>=a&&t<b);
+  const svcHist=(id,rng)=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const base=services.find(s=>s[0]===id)[6];const o={range:rng,bucket:b,t:[],up:[],ms:[]};
+    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const u=isUp(id,t)?1:0;const hour=new Date(t*1000).getHours();o.t.push(t);o.up.push(u);o.ms.push(u?+(base*(1+0.25*Math.sin(t/9000)+(hour>18&&hour<23?0.4:0)+rnd()*0.3)).toFixed(1):null);}return o;};
+  const hostHist=(id,rng)=>{const h=hosts.find(x=>x[0]===id);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],disk:[],temp:[],watts:[],online:[],ping:[]};
+    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const age=(now-t)/86400,day=Math.sin((t/86400)*2*Math.PI-1.4);const m=h[3];o.t.push(t);o.online.push(1);
+      if(h[2]==='ping'){['cpu','mem','disk','temp','watts'].forEach(k=>o[k].push(null));o.ping.push(+(0.4+rnd()*0.5).toFixed(2));continue;}
+      const cpu=Math.max(1,m.cpu*(1+0.6*day)+rnd()*8+(id==='pve1'&&new Date(t*1000).getHours()===3?45:0));
+      o.cpu.push(+cpu.toFixed(1));o.mem.push(+(m.mem+3*Math.sin(t/20000)+rnd()*2).toFixed(1));
+      o.disk.push(+(m.disk-(id==='nas'?age*0.45:age*0.05)).toFixed(1));o.temp.push(+(m.temp+cpu*0.18+rnd()*1.5).toFixed(1));
+      o.watts.push(h[4]==null?null:+(h[4]*(0.85+cpu/250)+rnd()*3).toFixed(1));o.ping.push(null);}return o;};
+  const upsHist=rng=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],load:[],watts:[],charge:[],onbatt:[]};
+    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const w=196+22*Math.sin((t/86400)*2*Math.PI-1.4)+rnd()*10;o.t.push(t);o.watts.push(+w.toFixed(0));o.load.push(+(w/9).toFixed(1));o.charge.push(100);o.onbatt.push(0);}return o;};
+  const mem={};const cached=(k,f)=>mem[k]??=f();
+  const G=(id,name,type,status,cpu,mem,max)=>({id,name,type,status,cpu_pct:cpu,mem:mem*1e9,maxmem:max*1e9});
+  const DEMO_EXTRA={
+    pve1:{profile:'proxmox',pve_version:'8.3.2',
+      guests:[G(100,'docker-host','vm','running',14.2,9.8,16),G(101,'jellyfin','vm','running',22.5,5.1,8),G(102,'win11','vm','stopped',0,0,8),G(110,'vaultwarden','ct','running',0.4,0.2,0.5),G(111,'nginx-proxy','ct','running',0.8,0.3,1),G(112,'paperless','ct','running',2.1,1.6,2),G(113,'test-box','ct','stopped',0,0,1)],
+      health:[{name:'ZFS pool rpool',ok:true,detail:'Online'},{name:'SMART nvme0 (Samsung 990 Pro)',ok:true,detail:'Passed'},{name:'SMART nvme1 (Samsung 990 Pro)',ok:true,detail:'Passed'}],
+      drives:[{dev:'/dev/nvme0',model:'Samsung 990 Pro',temp_c:43,hours:9120},{dev:'/dev/nvme1',model:'Samsung 990 Pro',temp_c:45,hours:9120}]},
+    nas:{profile:'baremetal',
+      health:[{name:'ZFS pool tank',ok:true,detail:'Online'},{name:'SMART sda (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdb (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdc (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdd (WD Red Plus 8TB)',ok:true,detail:'Passed'}],
+      drives:['sda','sdb','sdc','sdd'].map((d,i)=>({dev:'/dev/'+d,model:'WD Red Plus 8TB',temp_c:36+i,hours:21500}))},
+    pi:{profile:'baremetal',health:[]},
+    ha:{profile:'vm',virt:'kvm'}};
+  return{
+    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):upsHist(rng)),
+    state(){
+      const sv=services.map(([id,name,group,host,check,target])=>{
+        const hs=['24h','7d','30d'].map(r=>cached('service'+id+r,()=>svcHist(id,r)));
+        const uptime={};['24h','7d','30d'].forEach((r,i)=>{const u=hs[i].up;uptime[r]=100*u.reduce((a,b)=>a+b,0)/u.length;});
+        const d=hs[0],hour0=Math.floor(now/H)*H-23*H;
+        const hours=Array.from({length:24},(_,i)=>{const t0=hour0+i*H,ix=d.t.map((t,j)=>t>=t0&&t<t0+H?j:-1).filter(j=>j>=0);const ms=ix.map(j=>d.ms[j]).filter(v=>v!=null);return{t:t0,up:ix.length?ix.reduce((a,j)=>a+d.up[j],0)/ix.length:null,ms:ms.length?ms.reduce((a,b)=>a+b,0)/ms.length:null};});
+        const up=isUp(id,now);const hostName=hosts.find(h=>h[0]===host)?.[1];
+        const since=up?(id==='jellyfin'?now-30.4*H:id==='truenas'?now-5.1*86400:id==='ha'?now-11.9*86400:now-33*86400):downNow[id];
+        return{id,name,group,check,target,link:check==='http'?target:'',host,host_name:hostName,location:id==='public'?'VPS':'Home',stale:false,up,ms:up?d.ms[d.ms.length-1]:null,err:up?'':'Connection refused',since,checked:now,uptime,hours};});
+      const hs=hosts.map(([id,name,kind,m,watts,link])=>{const d=cached('host'+id+'24h',()=>hostHist(id,'24h')),L=d.t.length-1;
+        const data=kind==='ping'?{}:{cpu_pct:d.cpu[L],mem_pct:d.mem[L],mem_total:{pve1:64e9,nas:32e9,pi:8e9,ha:16e9}[id],temp_c:d.temp[L],load1:+(d.cpu[L]/25).toFixed(2),cores:{pve1:12,nas:4,pi:4,ha:4}[id],uptime_s:{pve1:19*86400,nas:43*86400,pi:61*86400,ha:8*86400}[id],
+          disks:id==='nas'?[{mount:'/',total:120e9,used:21e9,pct:17.5},{mount:'/mnt/tank',total:21.8e12,used:21.8e12*d.disk[L]/100,pct:d.disk[L]}]:[{mount:'/',total:{pve1:2e12,pi:64e9,ha:256e9}[id],used:0,pct:d.disk[L]}]};
+        if(data.mem_total)data.mem_used=data.mem_total*data.mem_pct/100;
+        Object.assign(data,DEMO_EXTRA[id]||{});
+        return{id,name,kind,link,location:'Home',stale:false,online:true,since:now-20*86400,err:'',data,watts:watts==null?null:d.watts[L],ping:kind==='ping'?d.ping[L]:null,checked:now,disk_warn:85,temp_warn:80,has_power:watts!=null};});
+      const u=cached('ups24h',()=>upsHist('24h'));
+      return{title:'Homelab',now,interval:60,last_check:now-20,services:sv,hosts:hs,
+        locations:[{name:'VPS',kind:'server',last:now-20,ok:true},{name:'Home',kind:'probe',last:now-34,ok:true,interval:60}],
+        ups:[{id:'ups',name:'UPS 1500 VA',location:'Home',stale:false,online:true,err:'',data:{status:'OL',onbatt:false,lowbatt:false,load:u.load[u.load.length-1],watts:u.watts[u.watts.length-1],charge:100,runtime_s:2280,model:'Line-interactive 1500 VA'}}],
+        events:[
+          {ts:now-14*60,level:'critical',ref:'vaultwarden',title:'🔴 Vaultwarden is down',body:'Connection refused. Checked http://10.0.10.11:8080.'},
+          {ts:now-3*H-600,level:'warning',ref:'nas',title:'🟠 NAS (TrueNAS): /mnt/tank is 86% full',body:'3 TB left of 22 TB.'},
+          {ts:now-30.4*H,level:'ok',ref:'jellyfin',title:'✅ Jellyfin is back up',body:'Down for about 36 min. Responding in 24 ms.'},
+          {ts:now-31*H,level:'critical',ref:'jellyfin',title:'🔴 Jellyfin is down',body:'Timed out. Checked http://10.0.10.11:8096.'},
+          {ts:now-5.1*86400,level:'ok',ref:'truenas',title:'✅ TrueNAS web UI is back up',body:'Down for about 2.4 h.'},
+          {ts:now-5.2*86400,level:'critical',ref:'truenas',title:'🔴 TrueNAS web UI is down',body:'HTTP 502. Checked https://10.0.10.20.'}],
+        alert_channels:['ntfy']};}
+  };
+})();
+
+if(new URLSearchParams(location.search).has('demo')){demo=true;$('#demo').classList.add('on');}
+refresh();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,148 @@
+# Homelab dashboard configuration.
+# Copy to config.toml and edit. Or generate a starting point from the planner:
+#   python3 import_plan.py plan.json > config.toml
+
+# Two ways to run it:
+#   mode = "server" (default)  shows the page, keeps history, sends alerts. Runs at home,
+#                              or on a VPS that probes report to (see the vps folder).
+#   mode = "probe"             runs the checks below inside your network and sends the
+#                              results to a server. Needs no open ports: it only connects out.
+
+[general]
+# mode = "probe"
+title = "Homelab"            # shown as "<title> status"
+listen = "0.0.0.0:8088"      # address:port for the dashboard
+interval = 60                # seconds between check rounds (10 minimum)
+retention_days = 35          # how much history to keep
+# password = "change-me"     # browser login for the dashboard (any username)
+
+# Only for mode = "probe": where to report. name and token must match a
+# [[probes]] block in the server's config.
+# [probe]
+# server = "https://status.example.net"
+# name = "home"
+# token = "the-same-long-random-token"
+
+[alerts]
+fail_threshold = 2           # failed checks in a row before "down" (ignores one-off blips)
+disk_warn = 90               # % full that triggers a disk alert (per host override below)
+temp_warn = 80               # °C that triggers a CPU temperature alert
+drive_temp_warn = 55         # °C that triggers a drive temperature alert (bare metal and Proxmox agents)
+# dashboard_url = "http://10.0.10.30:8088"   # tapping a notification opens this
+
+# Pick one or more ways to be told. All are optional.
+# ntfy: install the ntfy app, subscribe to a long random topic name, put it here.
+# ntfy_url = "https://ntfy.sh/homelab-7f3k9q2m"
+# ntfy_token = ""            # only for a protected topic or self-hosted ntfy
+#
+# Discord direct messages from your own bot (setup steps in the README):
+# discord_bot_token = "MTIz..."
+# discord_user_id = "123456789012345678"   # your user ID (Developer Mode > right-click yourself > Copy User ID)
+#
+# Discord or Slack incoming webhook, or any URL that accepts a JSON POST:
+# webhook_url = "https://discord.com/api/webhooks/..."
+#
+# Gotify:
+# gotify_url = "http://10.0.10.40:8080"
+# gotify_token = "app-token"
+#
+# Telegram (create a bot with @BotFather, then get your chat id):
+# telegram_bot_token = "123456:ABC..."
+# telegram_chat_id = "123456789"
+#
+# Email:
+# [alerts.email]
+# smtp_host = "smtp.gmail.com"
+# smtp_port = 587            # 465 for SSL
+# username = "you@example.com"
+# password = "app-password"
+# from = "you@example.com"
+# to = ["you@example.com"]
+
+# ---------------------------------------------------------------- hosts
+# One block per machine. Pick how its health is read:
+#   agent    = "http://<ip>:9101"          the small agent from the agent folder
+#   exporter = "http://<ip>:9100/metrics"  an existing Prometheus node_exporter
+#   local    = true                        the machine the collector runs on
+#   ping     = "<ip>"                      only up/down + latency (switches, APs, firewalls)
+# Optional on any host:
+#   link      = "https://<ip>:8006"        makes the host name a link
+#   power     = { type = "shelly", url = "http://<plug-ip>" }
+#               types: shelly (Plus/Pro/Gen3+), shelly_gen1, tasmota,
+#               homeassistant (also needs token = "...", entity = "sensor.x_power")
+#   disk_warn = 85, temp_warn = 75          override the [alerts] limits
+#   token     = "..."                       if the agent has AGENT_TOKEN set
+#   alert     = false                       show it, but don't notify
+#   guest_alerts = false                    Proxmox: don't alert when a running VM or container stops
+#
+# Which agent version to install on each machine (sudo sh install.sh <version>):
+#   proxmox    a Proxmox node: also lists its VMs and containers, storage, quorum
+#   baremetal  any other physical machine: also temperatures, SMART, ZFS and RAID health
+#   vm         a VM or LXC container
+
+[[hosts]]
+id = "pve1"
+name = "Proxmox node 1"
+agent = "http://10.0.10.11:9101"
+link = "https://10.0.10.11:8006"
+power = { type = "shelly", url = "http://10.0.20.41" }
+
+[[hosts]]
+id = "nas"
+name = "NAS"
+agent = "http://10.0.10.20:9101"
+disk_warn = 85
+
+[[hosts]]
+id = "pi"
+name = "Raspberry Pi"
+local = true                  # the collector runs here
+
+[[hosts]]
+name = "Firewall"
+ping = "10.0.1.1"
+
+# ---------------------------------------------------------------- services
+# check = "http" (needs url), "tcp" (address + port) or "ping" (address).
+# It's worked out from the fields when you leave check out.
+# Optional:
+#   host = "pve1"                 groups it under that host's name
+#   group = "Media"               tiles are grouped by this
+#   link = "https://jellyfin.lab" what clicking the name opens (default: url)
+#   expect = "200-399,401,403"    HTTP codes that count as up (the default)
+#   keyword = "Jellyfin"          also require this text in the page
+#   verify_tls = false            self-signed certificates are fine by default
+#   timeout = 5                   seconds
+#   alert = false                 show it, but don't notify
+
+[[services]]
+name = "Proxmox"
+host = "pve1"
+group = "Infrastructure"
+url = "https://10.0.10.11:8006"
+
+[[services]]
+name = "Jellyfin"
+host = "pve1"
+group = "Media"
+url = "http://10.0.10.11:8096/health"
+link = "http://10.0.10.11:8096"
+keyword = "Healthy"
+
+[[services]]
+name = "Pi-hole DNS"
+host = "pi"
+group = "Infrastructure"
+address = "10.0.10.53"
+port = 53
+
+# ---------------------------------------------------------------- UPS
+# Reads a UPS through NUT (Network UPS Tools). TrueNAS, Synology and most
+# Linux NUT setups can act as a NUT server on port 3493.
+# [[ups]]
+# name = "UPS 1500 VA"
+# nut = "10.0.10.20:3493"
+# ups = "ups"                 # the UPS name in NUT (upsc -l shows it)
+# nominal_watts = 900         # used to work out watts when the UPS only reports load %
+# username = ""               # only if your NUT server requires it
+# password = ""

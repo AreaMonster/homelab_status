@@ -1,0 +1,205 @@
+# Homelab dashboard
+
+A small self-hosted status page for your homelab. Once a minute it checks every service and host, keeps 35 days of history, and notifies you when something goes down or comes back.
+
+- **Services:** up or down, response time, uptime over 24 hours, 7 days and 30 days, and an hour-by-hour bar for the last day. Click a name to open the service. Click **History** for its response-time chart.
+- **Hosts:** CPU, memory, disk and CPU temperature per machine, with history charts. Switches, APs and firewalls can be ping-only.
+- **Three agent versions:** one for VMs and containers, one for bare-metal machines (adds drive health through SMART, drive temperatures, and ZFS and RAID health), and one for Proxmox hosts (adds every VM and container on the node, Proxmox storage and cluster quorum).
+- **On a VPS, with a probe at home:** the page can run on a VPS while a probe in your home network does the LAN checks and reports to it. The probe only connects out, so you don't need to open any ports at home.
+- **Power:** watts from Shelly, Tasmota or Home Assistant smart plugs, and load, battery and runtime from a UPS through NUT.
+- **Alerts:** ntfy (phone push), Discord DMs from your own bot, Discord or Slack channels, Gotify, Telegram, email or any webhook. It alerts on down and recovered, disk over a limit, CPU too hot, UPS on battery and UPS battery low. One failed check is treated as a blip. Two in a row count as down, and you can change that.
+- **Linked to the planner:** `import_plan.py` turns a Homelab planner export into a starting config.
+
+It's plain Python 3.11+ with no extra packages, so it runs on a Pi.
+
+```
+agent/       the metrics agent for each Linux host (port 9101): vm, baremetal or proxmox
+  agent.py     one file, no dependencies
+  install.sh   installs or updates it as a systemd service
+dashboard/   the dashboard. At home it runs as the full dashboard or as the home probe
+  collector.py         checks, history (SQLite), alerts, web page and API
+  web/index.html       the page
+  import_plan.py       planner export -> config.toml
+  config.example.toml  every option, explained
+  Dockerfile, docker-compose.yml
+vps/         compose file, Caddyfile and example config for running the page on a VPS
+```
+
+## Get only what each machine needs
+
+Each machine only needs its own part of the repo. Git's sparse checkout fetches just those folders:
+
+| Machine | Folders it needs |
+|---|---|
+| Proxmox host, or any Linux box that only runs the agent | `agent` |
+| Home dashboard or home probe | `dashboard agent` |
+| VPS | `dashboard agent vps` |
+
+For example, on the Proxmox host:
+
+```sh
+git clone --filter=blob:none --sparse https://github.com/AreaMonster/homelab_status.git
+cd homelab_status
+git sparse-checkout set agent
+sudo sh agent/install.sh proxmox
+```
+
+On the VPS, use `git sparse-checkout set dashboard agent vps` instead. The dashboard's Docker image bundles the one-file agent, which is why `agent` is in both of the dashboard lists.
+
+**To update** a machine, run `git pull` in the repo and then:
+- On an agent machine, re-run its install command, for example `sudo sh agent/install.sh proxmox`. That replaces the agent and restarts it.
+- On a dashboard or the VPS, run `docker compose up -d --build` in `dashboard/` or `vps/`.
+
+Your `config.toml` and `data/` are never committed (see `.gitignore`), so `git pull` doesn't touch them.
+
+The repo is public, so any machine can clone it without a key. Your settings and tokens only ever live in each machine's own `config.toml`, which git ignores.
+
+## Set it up
+
+**1. Pick the machine that runs the dashboard.** Anything that's always on: a Pi, an LXC or VM on Proxmox, or the NAS. Docker is easiest.
+
+**2. Make a config.** Work in the `dashboard` folder. Either copy the example:
+
+```sh
+cd dashboard
+cp config.example.toml config.toml
+```
+
+or start from your plan. In the planner, open **Import / export**, press **Copy JSON**, and save it as `plan.json`. Then run:
+
+```sh
+python3 import_plan.py plan.json > config.toml
+```
+
+The import adds your owned hosts and services and leaves out planned and wishlist gear. Check the result: it guesses HTTPS for ports 443 and 8006, and a plain port check for things like SSH and DNS.
+
+**3. Start the dashboard.**
+
+```sh
+docker compose up -d --build
+```
+
+Run it from `dashboard/`. Then open `http://<that-machine>:8088`. Without Docker, run `python3 collector.py --config config.toml`. You also need `ping` installed for ping checks.
+
+**4. Install the agent on each Linux host.** Get the `agent` folder onto the machine (see "Get only what each machine needs" above). Then, from the repo folder, run `sudo sh agent/install.sh <version>` with the version that fits the machine:
+
+| Machine | Command | What you get |
+|---|---|---|
+| Proxmox node | `sudo sh install.sh proxmox` | Everything from bare metal, plus each VM and container (running or stopped, CPU, memory), Proxmox storage such as LVM-thin, Ceph and PBS, and cluster quorum. You're alerted when a running guest stops. |
+| Any other physical machine | `sudo sh install.sh baremetal` | CPU, memory, disks and load, plus CPU and drive temperatures, SMART health per drive, and ZFS pool and mdadm RAID health. You're alerted on a failing drive, a degraded pool or a hot drive. |
+| VM or LXC container | `sudo sh install.sh vm` | CPU, memory, disks, load and uptime. No temperatures, since a VM's sensors aren't real. |
+
+Leave the version out (`sudo sh install.sh`) and it works out which one fits. Proxmox and bare metal run as root, which SMART and `pvesh` need, and the installer adds `smartmontools` if it's missing. The VM version runs as an unprivileged throwaway user. Each version serves `http://<host>:9101/metrics.json`. Point the host's `agent =` line in config.toml at it. The machine running the dashboard can skip the agent and use `local = true` instead.
+
+- **Proxmox:** install the proxmox version on each node itself, not inside a VM. For the VMs, install the vm version inside the ones you want details on. The node's own card already shows each VM's CPU and memory.
+- **TrueNAS SCALE:** the system is read-only, so run the agent as a custom app instead. Use the `python:3.13-slim` image, mount `/` read-only at `/host`, set `HOST_ROOT=/host`, and run `python3 /host/<path-to>/agent.py --profile baremetal`. Inside a container it reports usage and temperatures but not SMART, which TrueNAS checks itself. If that's more fuss than it's worth, an HTTPS check on the web UI plus a ping still tells you the NAS is alive.
+- **Already run Prometheus node_exporter?** Use `exporter = "http://<ip>:9100/metrics"` and skip the agent.
+
+**5. Turn on alerts.** The quickest is ntfy. Install the ntfy app on your phone, subscribe to a long random topic name, and put `ntfy_url = "https://ntfy.sh/<that-topic>"` under `[alerts]`. Then test it:
+
+```sh
+docker compose exec homelab-dash python3 collector.py --test-alert
+```
+
+## Dashboard on a VPS, with a probe at home
+
+In this setup, the page runs on your VPS so you can open it from anywhere. A **probe** runs on any always-on machine at home, checks everything on your LAN (pings, ports, web UIs, agents, UPS, plugs), and sends the results to the VPS once a minute. The probe only makes outgoing HTTPS requests, so there's no port forwarding, no VPN and no Cloudflare tunnel.
+
+```
+  home network                                    VPS
+  ┌───────────────────────────────┐              ┌──────────────────────────────┐
+  │ agents, NAS, switch, UPS ...   │              │ Caddy (HTTPS)                │
+  │        ▲  checks               │   results    │   └─ dashboard: page,        │
+  │ probe (collector, mode=probe) ─┼─────────────▶│      history, alerts         │
+  └───────────────────────────────┘  HTTPS out   └──────────────────────────────┘
+```
+
+**On the VPS:**
+
+1. Point a domain or subdomain, such as `status.example.net`, at the VPS.
+2. Clone the repo on the VPS with `git sparse-checkout set dashboard agent vps` (see "Get only what each machine needs"). In `vps/`, copy `config.example.toml` to `config.toml`. Set a `password`, since the page is on the internet. Then add a `[[probes]]` block with a long random token:
+   ```sh
+   python3 -c "import secrets; print(secrets.token_urlsafe(24))"
+   ```
+3. Start it from the `vps` folder:
+   ```sh
+   DOMAIN=status.example.net docker compose up -d --build
+   ```
+   Caddy fetches the HTTPS certificate by itself. Open `https://status.example.net` and log in with any username and your password.
+
+**At home:**
+
+1. Make the probe's config. The easiest way is from the planner export:
+   ```sh
+   python3 import_plan.py plan.json --probe https://status.example.net > config.toml
+   ```
+   This writes a fresh token into the probe config, and puts the matching `[[probes]]` block in a comment at the top. Paste that block into the VPS's config.toml and run `docker compose restart` there. To do it by hand instead, set `mode = "probe"` and add a `[probe]` section with `server`, `name` and `token` (see `config.example.toml`).
+2. Start the probe with the normal `docker compose up -d --build` in `dashboard/`, then check that it can reach the VPS:
+   ```sh
+   docker compose exec homelab-dash python3 collector.py --test-push
+   ```
+
+**How it behaves:**
+
+- **Places on the page:** Each service and host is labeled with its place, such as "Home" or "VPS". Buttons at the top show whether each place is reporting, and let you show just one place.
+- **The VPS can run checks too:** add `[[services]]` to the VPS config to check your public sites from outside. That tells you what the internet sees, not just your LAN.
+- **If home goes quiet:** when the probe stops reporting for 3 minutes, you get one alert ("Home stopped reporting"). This catches a home internet outage or a power cut too. Home items show "No data" instead of "down", so you don't get a flood of alerts.
+- **Nothing is lost while the VPS is unreachable:** the probe keeps up to 2 days of results and sends them when the VPS is back, so the history has no gap. Late results go into the history without firing old alerts.
+- **More than one site:** add more `[[probes]]` blocks, for example one at your parents' place. Each probe gets its own name and token.
+
+## Discord DMs
+
+The dashboard can DM you from your own Discord bot. It takes about five minutes.
+
+1. Go to the [Discord Developer Portal](https://discord.com/developers/applications), press **New Application** and name it, for example "Homelab".
+2. Open **Bot**, press **Reset Token**, and copy the token. Treat it like a password.
+3. Open **Installation**. Under Installation Contexts, keep **Guild Install** ticked. Under Default Install Settings, add the `bot` scope. Then open the install link it shows and add the bot to a server you're in. A private server with just you is fine. Discord only lets a bot DM people it shares a server with.
+4. In Discord, open **Settings > Advanced** and turn on **Developer Mode**. Then right-click your own name and choose **Copy User ID**.
+5. Put both under `[alerts]` in config.toml:
+
+   ```toml
+   discord_bot_token = "the token from step 2"
+   discord_user_id = "the ID from step 4"
+   ```
+
+6. Run this once. It logs the bot in to Discord, which Discord requires once before a bot can send messages, and DMs you a test:
+
+   ```sh
+   docker compose exec homelab-dash python3 collector.py --discord-setup
+   ```
+
+   Then restart with `docker compose restart`.
+
+If the test says the bot can't DM you, open that server's **Privacy Settings** and allow direct messages from server members.
+
+Alerts arrive as colored cards: red for down, amber for warnings and green for recovered. If you set `dashboard_url`, each card's title links to the dashboard.
+
+If you'd rather have alerts in a channel than in DMs, a channel webhook is simpler. Open the channel's settings, go to **Integrations > Webhooks**, create one, and put its URL in `webhook_url`.
+
+## Useful commands
+
+```sh
+python3 collector.py --once          # one round of checks printed to the terminal (sends no alerts)
+python3 collector.py --test-alert    # send a test notification to every channel
+python3 collector.py --discord-setup # one-time Discord bot login plus a test DM
+python3 collector.py --test-push     # probe: send one round to the VPS and confirm it arrived
+docker compose logs -f               # see checks and alerts as they happen
+```
+
+After you edit config.toml, restart the container with `docker compose restart`. History and alert state survive restarts, so a restart won't resend "disk full" or "on battery".
+
+## Security notes
+
+- The dashboard has no login unless you set `password` under `[general]`. On a VPS, always set one. At home, keep it on your LAN or put it behind your reverse proxy with auth.
+- Probes log in with their own token, separate from the page password. A wrong token is refused and logged. Use a long random token, and a different one for each probe.
+- Agents answer anyone who can reach port 9101. They only expose usage numbers, but you can set `AGENT_TOKEN` in the systemd unit and `token = "..."` on the host to require a key, or firewall the port to the dashboard machine.
+- Alert channel secrets (webhook URLs, bot tokens, SMTP passwords) live in config.toml. Don't commit it anywhere public.
+
+## API
+
+- `GET /api/state` returns the live status of everything, plus 24 hours of hourly uptime per service and recent alerts.
+- `GET /api/history?type=service|host|ups&id=<id>&range=24h|7d|30d` returns the time series behind the charts.
+- `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`.
+- `GET /healthz` returns `ok`.
+
+Open the page with `?demo` to see it with example data.

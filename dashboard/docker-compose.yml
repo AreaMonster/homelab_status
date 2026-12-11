@@ -1,0 +1,22 @@
+# Runs the dashboard at home (mode = "server") or the home probe (mode = "probe").
+# Put config.toml next to this file, then from this folder:
+#   docker compose up -d --build
+# and open http://<this-machine>:8088 (server mode).
+# Needs the agent folder next to this one (it's bundled for `local = true` hosts).
+services:
+  homelab-dash:
+    build:
+      context: ..
+      dockerfile: dashboard/Dockerfile
+    container_name: homelab-dash
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      - ./data:/data
+      # Lets a [[hosts]] entry with `local = true` report this machine's own health.
+      - /:/host:ro
+    environment:
+      - HOST_ROOT=/host
+      - TZ=Etc/UTC   # your time zone, e.g. Europe/Zurich, for log timestamps

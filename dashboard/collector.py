@@ -1,0 +1,1407 @@
+#!/usr/bin/env python3
+"""Homelab dashboard collector.
+
+Runs on one always-on machine in your network. Once a minute it:
+  * checks every service (HTTP, TCP port or ping) and records up/down and
+    response time,
+  * reads host health from the agent on each Linux host (or node_exporter,
+    or just a ping for gear that can't run an agent),
+  * reads power from a UPS (NUT) and smart plugs (Shelly, Tasmota, Home
+    Assistant),
+  * sends alerts when something goes down or comes back,
+and serves the dashboard page plus a small JSON API.
+
+Python 3.11+ standard library only. Configuration is a TOML file; see
+config.example.toml.
+
+Usage
+  python3 collector.py [--config config.toml]
+  python3 collector.py --once          # run one round of checks and print it
+  python3 collector.py --test-alert    # send a test notification and exit
+"""
+import argparse
+import base64
+import hmac
+import ipaddress
+import json
+import os
+import re
+import smtplib
+import socket
+import sqlite3
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from email.message import EmailMessage
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+UA = "homelab-dash/1"
+DISCORD_UA = "DiscordBot (https://github.com/AreaMonster/homelab_status, 1)"
+RANGES = {"24h": (86400, 300), "7d": (7 * 86400, 1800), "30d": (30 * 86400, 7200)}
+
+
+def log(*a):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-") or "item"
+
+
+def human_dur(sec):
+    sec = int(sec)
+    if sec < 90:
+        return f"{sec} s"
+    if sec < 5400:
+        return f"{round(sec / 60)} min"
+    if sec < 172800:
+        return f"{sec / 3600:.1f} h"
+    return f"{sec / 86400:.1f} days"
+
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+def load_config(path):
+    with open(path, "rb") as f:
+        cfg = tomllib.load(f)
+    g = cfg.setdefault("general", {})
+    g.setdefault("title", "Homelab")
+    g.setdefault("listen", "0.0.0.0:8088")
+    g.setdefault("interval", 60)
+    g.setdefault("retention_days", 35)
+    g.setdefault("data_dir", os.environ.get("HOMELAB_DASH_DATA", os.path.join(HERE, "data")))
+    g.setdefault("password", "")
+    g.setdefault("mode", "server")
+    g["interval"] = max(10, int(g["interval"]))
+    if g["mode"] not in ("server", "probe"):
+        raise SystemExit('config: mode must be "server" (shows the page) or "probe" (reports to a server)')
+
+    # A server can take reports from probes in other networks.
+    probes = cfg.setdefault("probes", [])
+    for p in probes:
+        if not p.get("name") or not p.get("token"):
+            raise SystemExit("config: every [[probes]] needs a name and a token")
+        if not re.fullmatch(r"[a-z0-9-]+", p["name"]):
+            raise SystemExit(f"config: probe name '{p['name']}' may only use a-z, 0-9 and -")
+        if len(p["token"]) < 16:
+            raise SystemExit(f"config: the token for probe '{p['name']}' is too short; use 16+ random characters")
+        p.setdefault("label", p["name"].replace("-", " ").title())
+    g.setdefault("location", "This server" if probes else "")
+    if g["mode"] == "probe":
+        pr = cfg.get("probe", {})
+        if not pr.get("server") or not pr.get("token") or not pr.get("name"):
+            raise SystemExit("config: mode = \"probe\" needs a [probe] section with server, name and token")
+
+    a = cfg.setdefault("alerts", {})
+    a.setdefault("fail_threshold", 2)
+    a.setdefault("disk_warn", 90)
+    a.setdefault("temp_warn", 80)
+
+    def uniq(items, kind):
+        seen = set()
+        for it in items:
+            if "name" not in it:
+                raise SystemExit(f"config: every [[{kind}]] needs a name")
+            base = it.get("id") or slug(it["name"])
+            i, nid = 2, base
+            while nid in seen:
+                nid = f"{base}-{i}"
+                i += 1
+            it["id"] = nid
+            seen.add(nid)
+        return items
+
+    hosts = uniq(cfg.setdefault("hosts", []), "hosts")
+    for h in hosts:
+        h.setdefault("disk_warn", a["disk_warn"])
+        h.setdefault("temp_warn", a["temp_warn"])
+        h.setdefault("drive_temp_warn", a.get("drive_temp_warn", 55))
+        h.setdefault("guest_alerts", True)
+        h.setdefault("alert", True)
+        h["has_power"] = bool(h.get("power"))
+        h["kind"] = ("local" if h.get("local") else "agent" if h.get("agent") else
+                     "exporter" if h.get("exporter") else "ping" if h.get("ping") else "none")
+    host_ids = {h["id"] for h in hosts}
+
+    svcs = uniq(cfg.setdefault("services", []), "services")
+    for s in svcs:
+        if "check" not in s:
+            s["check"] = "http" if s.get("url") else "tcp" if s.get("port") else "ping"
+        if s["check"] == "http" and not s.get("url"):
+            raise SystemExit(f"config: service {s['name']} is an http check without a url")
+        if s["check"] in ("tcp", "ping") and not s.get("address"):
+            raise SystemExit(f"config: service {s['name']} needs an address")
+        if s["check"] == "tcp" and not s.get("port"):
+            raise SystemExit(f"config: service {s['name']} is a tcp check without a port")
+        if s.get("host") and s["host"] not in host_ids:
+            raise SystemExit(f"config: service {s['name']} names host '{s['host']}', which is not in [[hosts]]")
+        s.setdefault("timeout", 5)
+        s.setdefault("expect", "200-399,401,403")
+        s.setdefault("verify_tls", False)
+        s.setdefault("alert", True)
+        s.setdefault("group", "")
+        s["target"] = (s["url"] if s["check"] == "http" else
+                       f"{s['address']}:{s['port']}" if s["check"] == "tcp" else s["address"])
+        s.setdefault("link", s["url"] if s["check"] == "http" else "")
+
+    uniq(cfg.setdefault("ups", []), "ups")
+    return cfg
+
+
+# --------------------------------------------------------------------------
+# Storage
+# --------------------------------------------------------------------------
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS checks (ts INTEGER, sid TEXT, up INTEGER, ms REAL);
+CREATE INDEX IF NOT EXISTS checks_sid_ts ON checks (sid, ts);
+CREATE TABLE IF NOT EXISTS metrics (ts INTEGER, hid TEXT, online INTEGER, cpu REAL, mem REAL,
+                                    disk REAL, temp REAL, watts REAL, ping REAL);
+CREATE INDEX IF NOT EXISTS metrics_hid_ts ON metrics (hid, ts);
+CREATE TABLE IF NOT EXISTS ups (ts INTEGER, uid TEXT, load REAL, watts REAL, charge REAL,
+                                runtime REAL, onbatt INTEGER);
+CREATE INDEX IF NOT EXISTS ups_uid_ts ON ups (uid, ts);
+CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, ref TEXT, title TEXT, body TEXT);
+CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+"""
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.local = threading.local()
+        self.lock = threading.Lock()
+        self.db().executescript(SCHEMA)
+
+    def db(self):
+        c = getattr(self.local, "c", None)
+        if c is None:
+            c = sqlite3.connect(self.path, timeout=30)
+            c.execute("PRAGMA busy_timeout=30000")
+            self.local.c = c
+        return c
+
+    def write(self, sql, rows):
+        with self.lock:
+            c = self.db()
+            c.executemany(sql, rows)
+            c.commit()
+
+    def q(self, sql, args=()):
+        return self.db().execute(sql, args).fetchall()
+
+    def prune(self, days):
+        cut = int(time.time()) - days * 86400
+        with self.lock:
+            c = self.db()
+            for t in ("checks", "metrics", "ups", "events"):
+                c.execute(f"DELETE FROM {t} WHERE ts < ?", (cut,))
+            c.commit()
+
+
+# --------------------------------------------------------------------------
+# Probes
+# --------------------------------------------------------------------------
+
+def _ssl_ctx(verify):
+    if verify:
+        return ssl.create_default_context()
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _expect_ok(code, spec):
+    for part in str(spec).split(","):
+        part = part.strip()
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            if int(lo) <= code <= int(hi):
+                return True
+        elif part and int(part) == code:
+            return True
+    return False
+
+
+def _short_err(e):
+    if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+        e = e.reason
+    if isinstance(e, socket.timeout) or isinstance(e, TimeoutError):
+        return "Timed out"
+    if isinstance(e, ConnectionRefusedError):
+        return "Connection refused"
+    if isinstance(e, socket.gaierror):
+        return "Name not found"
+    if isinstance(e, ssl.SSLError):
+        return "TLS error"
+    if isinstance(e, OSError) and e.errno in (113, 101, 65):
+        return "Host unreachable"
+    return (str(e) or e.__class__.__name__)[:120]
+
+
+def http_get(url, timeout=5, verify=False, headers=None, limit=1 << 20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx(verify)) as r:
+        return r.status, r.read(limit)
+
+
+def check_http(s):
+    req = urllib.request.Request(s["url"], method=s.get("method", "GET"),
+                                 headers={"User-Agent": UA, **s.get("headers", {})})
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=s["timeout"], context=_ssl_ctx(s["verify_tls"])) as r:
+            ms = (time.perf_counter() - t0) * 1000
+            code = r.status
+            body = r.read(256 * 1024) if s.get("keyword") else b""
+    except urllib.error.HTTPError as e:
+        ms = (time.perf_counter() - t0) * 1000
+        code, body = e.code, b""
+    except Exception as e:  # noqa: BLE001 - any failure means down
+        return False, None, _short_err(e)
+    if not _expect_ok(code, s["expect"]):
+        return False, ms, f"HTTP {code}"
+    if s.get("keyword") and s["keyword"].encode() not in body:
+        return False, ms, f"'{s['keyword']}' not found on the page"
+    return True, ms, ""
+
+
+def check_tcp(s):
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((s["address"], int(s["port"])), timeout=s["timeout"]):
+            return True, (time.perf_counter() - t0) * 1000, ""
+    except Exception as e:  # noqa: BLE001
+        return False, None, _short_err(e)
+
+
+def ping(address, timeout=3):
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        if not re.fullmatch(r"[A-Za-z0-9.\-]+", address):
+            return False, None, "Not a valid address"
+    try:
+        p = subprocess.run(["ping", "-c", "1", "-W", str(max(1, int(timeout))), address],
+                           capture_output=True, text=True, timeout=timeout + 2)
+    except FileNotFoundError:
+        return False, None, "ping is not installed"
+    except subprocess.TimeoutExpired:
+        return False, None, "Timed out"
+    m = re.search(r"time[=<]([\d.]+)\s*ms", p.stdout)
+    if p.returncode == 0:
+        return True, float(m.group(1)) if m else None, ""
+    return False, None, "No reply to ping"
+
+
+def check_ping(s):
+    return ping(s["address"], s["timeout"])
+
+
+CHECKS = {"http": check_http, "tcp": check_tcp, "ping": check_ping}
+
+
+# --------------------------------------------------------------------------
+# Host metrics
+# --------------------------------------------------------------------------
+
+_PROM_LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+(\S+)')
+_PROM_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def parse_prom(text):
+    out = {}
+    for line in text.splitlines():
+        if not line or line[0] == "#":
+            continue
+        m = _PROM_LINE.match(line)
+        if not m:
+            continue
+        try:
+            v = float(m.group(3))
+        except ValueError:
+            continue
+        labels = dict(_PROM_LABEL.findall(m.group(2) or ""))
+        out.setdefault(m.group(1), []).append((labels, v))
+    return out
+
+
+class HostReader:
+    def __init__(self):
+        self.prev_cpu = {}
+        self.local_cpu = None
+
+    def read(self, h):
+        kind = h["kind"]
+        if kind == "agent":
+            hdr = {"Authorization": f"Bearer {h['token']}"} if h.get("token") else {}
+            url = h["agent"].rstrip("/")
+            if not url.endswith(".json"):
+                url += "/metrics.json"
+            _, body = http_get(url, timeout=h.get("timeout", 5), headers=hdr)
+            return json.loads(body)
+        if kind == "exporter":
+            return self._exporter(h)
+        if kind == "local":
+            return self._local()
+        return {}
+
+    def _local(self):
+        for d in (os.path.join(HERE, "agent"), os.path.join(HERE, "..", "agent")):
+            if os.path.exists(os.path.join(d, "agent.py")):
+                sys.path.insert(0, d)
+                break
+        import agent  # noqa: E402 - optional, only when a host is marked local
+        if self.local_cpu is None:
+            self.local_cpu = agent.CpuSampler()
+            self.local_cpu.start()
+        return agent.snapshot(self.local_cpu)
+
+    def _exporter(self, h):
+        _, body = http_get(h["exporter"], timeout=h.get("timeout", 5), limit=8 << 20)
+        m = parse_prom(body.decode("utf-8", "replace"))
+
+        def one(name):
+            v = m.get(name)
+            return v[0][1] if v else None
+
+        total = idle = 0.0
+        for labels, v in m.get("node_cpu_seconds_total", []):
+            total += v
+            if labels.get("mode") in ("idle", "iowait"):
+                idle += v
+        cpu = None
+        prev = self.prev_cpu.get(h["id"])
+        if prev and total > prev[0]:
+            dt, di = total - prev[0], idle - prev[1]
+            cpu = round(max(0.0, min(100.0, 100.0 * (dt - di) / dt)), 1)
+        self.prev_cpu[h["id"]] = (total, idle)
+
+        mt, ma = one("node_memory_MemTotal_bytes"), one("node_memory_MemAvailable_bytes")
+        disks, seen = [], set()
+        sizes = {(l.get("device"), l.get("mountpoint")): (l, v) for l, v in m.get("node_filesystem_size_bytes", [])}
+        avail = {(l.get("device"), l.get("mountpoint")): v for l, v in m.get("node_filesystem_avail_bytes", [])}
+        free = {(l.get("device"), l.get("mountpoint")): v for l, v in m.get("node_filesystem_free_bytes", [])}
+        for key, (l, size) in sizes.items():
+            if l.get("fstype") in ("tmpfs", "ramfs", "squashfs", "overlay", "nsfs") or size < 1 << 30:
+                continue
+            mp = l.get("mountpoint", "")
+            if mp.startswith(("/boot", "/run", "/snap", "/var/lib/docker")) or key[0] in seen:
+                continue
+            seen.add(key[0])
+            used = size - free.get(key, 0)
+            denom = used + avail.get(key, 0)
+            disks.append({"mount": mp, "total": size, "used": used,
+                          "pct": round(100 * used / denom, 1) if denom else None})
+        temps = [v for l, v in m.get("node_hwmon_temp_celsius", []) if 0 < v < 150]
+        boot, now = one("node_boot_time_seconds"), one("node_time_seconds")
+        return {
+            "cpu_pct": cpu,
+            "cores": len({l.get("cpu") for l, _ in m.get("node_cpu_seconds_total", [])}) or None,
+            "load1": one("node_load1"),
+            "mem_total": mt,
+            "mem_used": (mt - ma) if mt and ma is not None else None,
+            "mem_pct": round(100 * (mt - ma) / mt, 1) if mt and ma is not None else None,
+            "temp_c": round(max(temps), 1) if temps else None,
+            "uptime_s": int(now - boot) if boot and now else None,
+            "disks": sorted(disks, key=lambda d: d["mount"]),
+        }
+
+
+# --------------------------------------------------------------------------
+# Power: smart plugs and UPS
+# --------------------------------------------------------------------------
+
+def read_plug(p, timeout=5):
+    """Return watts from a smart plug or meter, or None."""
+    t = p.get("type", "shelly")
+    url = p.get("url", "").rstrip("/")
+    if t == "shelly":  # Gen 2+ (Plus, Pro, Gen 3/4)
+        _, b = http_get(f"{url}/rpc/Switch.GetStatus?id={int(p.get('channel', 0))}", timeout)
+        return float(json.loads(b)["apower"])
+    if t == "shelly_gen1":
+        _, b = http_get(f"{url}/status", timeout)
+        return float(json.loads(b)["meters"][int(p.get("channel", 0))]["power"])
+    if t == "tasmota":
+        _, b = http_get(f"{url}/cm?cmnd=Status%2010", timeout)
+        return float(json.loads(b)["StatusSNS"]["ENERGY"]["Power"])
+    if t == "homeassistant":
+        ent = urllib.parse.quote(p["entity"])
+        _, b = http_get(f"{url}/api/states/{ent}", timeout,
+                        headers={"Authorization": f"Bearer {p['token']}"})
+        return float(json.loads(b)["state"])
+    raise ValueError(f"unknown power type {t}")
+
+
+def nut_vars(addr, ups_name, timeout=5, user="", password=""):
+    host, _, port = addr.rpartition(":") if ":" in addr else (addr, "", "3493")
+    with socket.create_connection((host or addr, int(port or 3493)), timeout=timeout) as s:
+        f = s.makefile("rwb")
+        if user:
+            f.write(f"USERNAME {user}\nPASSWORD {password}\n".encode())
+            f.flush()
+            f.readline()
+            f.readline()
+        f.write(f"LIST VAR {ups_name}\n".encode())
+        f.flush()
+        out = {}
+        while True:
+            line = f.readline().decode("utf-8", "replace").strip()
+            if not line:
+                raise ConnectionError("NUT closed the connection")
+            if line.startswith("ERR"):
+                raise ConnectionError(f"NUT: {line}")
+            if line.startswith("END LIST"):
+                break
+            m = re.match(r'VAR \S+ (\S+) "(.*)"', line)
+            if m:
+                out[m.group(1)] = m.group(2)
+        try:
+            f.write(b"LOGOUT\n")
+            f.flush()
+        except OSError:
+            pass
+        return out
+
+
+def read_ups(u):
+    v = nut_vars(u["nut"], u.get("ups", "ups"), u.get("timeout", 5), u.get("username", ""), u.get("password", ""))
+
+    def num(k):
+        try:
+            return float(v[k])
+        except (KeyError, ValueError):
+            return None
+
+    load = num("ups.load")
+    watts = num("ups.realpower")
+    nominal = num("ups.realpower.nominal") or u.get("nominal_watts")
+    if watts is None and load is not None and nominal:
+        watts = round(load / 100 * float(nominal), 1)
+    status = v.get("ups.status", "")
+    return {
+        "status": status,
+        "onbatt": "OB" in status.split(),
+        "lowbatt": "LB" in status.split(),
+        "load": load,
+        "watts": watts,
+        "charge": num("battery.charge"),
+        "runtime_s": num("battery.runtime"),
+        "model": v.get("device.model") or v.get("ups.model", ""),
+    }
+
+
+# --------------------------------------------------------------------------
+# Alerts
+# --------------------------------------------------------------------------
+
+class Alerter:
+    def __init__(self, cfg, store):
+        self.a = cfg["alerts"]
+        self.store = store
+        self.quiet = False  # --once: record and print, but don't notify
+
+    def channels(self):
+        a, out = self.a, []
+        if a.get("ntfy_url"):
+            out.append("ntfy")
+        if a.get("gotify_url") and a.get("gotify_token"):
+            out.append("gotify")
+        if a.get("webhook_url"):
+            out.append("webhook")
+        if a.get("discord_bot_token") and a.get("discord_user_id"):
+            out.append("discord")
+        if a.get("telegram_bot_token") and a.get("telegram_chat_id"):
+            out.append("telegram")
+        if a.get("email", {}).get("smtp_host"):
+            out.append("email")
+        return out
+
+    def send(self, level, ref, title, body, record=True):
+        if record:
+            self.store.write("INSERT INTO events VALUES (?,?,?,?,?)", [(int(time.time()), level, ref, title, body)])
+        log(f"[{level}] {title} - {body}")
+        if self.quiet:
+            return
+        threading.Thread(target=self._send_all, args=(level, title, body), daemon=True).start()
+
+    def _send_all(self, level, title, body):
+        for ch in self.channels():
+            try:
+                getattr(self, "_" + ch)(level, title, body)
+            except Exception as e:  # noqa: BLE001
+                log(f"alert via {ch} failed: {_short_err(e)}")
+
+    def _post(self, url, data, headers=None, timeout=10):
+        if isinstance(data, (dict, list)):
+            data = json.dumps(data).encode()
+            headers = {"Content-Type": "application/json", **(headers or {})}
+        req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, **(headers or {})}, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            r.read()
+
+    def _ntfy(self, level, title, body):
+        # Header values must be latin-1, so non-ASCII titles (emoji) go RFC 2047 encoded,
+        # which ntfy decodes.
+        enc = title if title.isascii() else "=?UTF-8?B?" + base64.b64encode(title.encode()).decode() + "?="
+        h = {"Title": enc,
+             "Priority": {"critical": "5", "warning": "4"}.get(level, "3"),
+             "Tags": {"critical": "rotating_light", "warning": "warning", "ok": "white_check_mark"}.get(level, "information_source")}
+        if self.a.get("ntfy_token"):
+            h["Authorization"] = f"Bearer {self.a['ntfy_token']}"
+        if self.a.get("dashboard_url"):
+            h["Click"] = self.a["dashboard_url"]
+        self._post(self.a["ntfy_url"], body.encode(), h)
+
+    def _gotify(self, level, title, body):
+        url = self.a["gotify_url"].rstrip("/") + "/message"
+        self._post(url, {"title": title, "message": body,
+                         "priority": {"critical": 8, "warning": 6}.get(level, 4)},
+                   {"X-Gotify-Key": self.a["gotify_token"]})
+
+    def _discord_embed(self, level, title, body):
+        e = {"title": title, "description": body,
+             "color": {"critical": 0xDC3C3D, "warning": 0xFBB315, "ok": 0x0AAC23}.get(level, 0x8F7AA8),
+             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if self.a.get("dashboard_url"):
+            e["url"] = self.a["dashboard_url"]
+        return {"embeds": [e]}
+
+    def _discord(self, level, title, body):
+        """Direct message from your own bot. See README, "Discord DMs"."""
+        # Discord asks API clients for a "DiscordBot (url, version)" user agent.
+        hdr = {"Authorization": f"Bot {self.a['discord_bot_token']}", "User-Agent": DISCORD_UA}
+        api = getattr(self, "discord_api", "https://discord.com/api/v10")
+        if not getattr(self, "_dm_channel", None):
+            req = urllib.request.Request(f"{api}/users/@me/channels", method="POST",
+                                         data=json.dumps({"recipient_id": str(self.a["discord_user_id"])}).encode(),
+                                         headers={"Content-Type": "application/json", **hdr})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                self._dm_channel = json.loads(r.read())["id"]
+        self._post(f"{api}/channels/{self._dm_channel}/messages", self._discord_embed(level, title, body), hdr)
+
+    def _webhook(self, level, title, body):
+        url = self.a["webhook_url"]
+        host = urllib.parse.urlparse(url).hostname or ""
+        if host.endswith(("discord.com", "discordapp.com")):
+            payload = self._discord_embed(level, title, body)
+            return self._post(url, payload, {"User-Agent": DISCORD_UA})
+        elif host.endswith("slack.com"):
+            payload = {"text": f"*{title}*\n{body}"}
+        else:
+            payload = {"level": level, "title": title, "message": body, "time": int(time.time())}
+        self._post(url, payload)
+
+    def _telegram(self, level, title, body):
+        url = f"https://api.telegram.org/bot{self.a['telegram_bot_token']}/sendMessage"
+        self._post(url, {"chat_id": self.a["telegram_chat_id"], "text": f"{title}\n{body}"})
+
+    def _email(self, level, title, body):
+        e = self.a["email"]
+        msg = EmailMessage()
+        msg["Subject"] = title
+        msg["From"] = e.get("from", e.get("username", ""))
+        to = e.get("to", [])
+        msg["To"] = ", ".join(to if isinstance(to, list) else [to])
+        msg.set_content(body + ("\n\n" + self.a["dashboard_url"] if self.a.get("dashboard_url") else ""))
+        port = int(e.get("smtp_port", 587))
+        if port == 465:
+            s = smtplib.SMTP_SSL(e["smtp_host"], port, timeout=15)
+        else:
+            s = smtplib.SMTP(e["smtp_host"], port, timeout=15)
+            if e.get("starttls", True):
+                s.starttls()
+        with s:
+            if e.get("username"):
+                s.login(e["username"], e.get("password", ""))
+            s.send_message(msg)
+
+
+def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=443, tls=True):
+    """Log the bot in to Discord's gateway once and return its username.
+
+    Discord only lets a bot send messages after it has connected to the gateway
+    at least once. This is a minimal WebSocket client (standard library only)
+    that does that handshake, then disconnects.
+    """
+    raw = socket.create_connection((host, port), timeout=timeout)
+    s = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if tls else raw
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall((f"GET /?v=10&encoding=json HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+               f"User-Agent: {UA}\r\n\r\n").encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            raise ConnectionError("gateway closed during handshake")
+        buf += chunk
+    head, buf = buf.split(b"\r\n\r\n", 1)
+    if b" 101 " not in head.split(b"\r\n", 1)[0]:
+        raise ConnectionError("gateway refused the WebSocket upgrade")
+
+    def read_exact(n):
+        nonlocal buf
+        while len(buf) < n:
+            chunk = s.recv(65536)
+            if not chunk:
+                raise ConnectionError("gateway closed the connection")
+            buf += chunk
+        out, buf = buf[:n], buf[n:]
+        return out
+
+    def recv_msg():
+        data = b""
+        while True:
+            b1, b2 = read_exact(2)
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = int.from_bytes(read_exact(2), "big")
+            elif ln == 127:
+                ln = int.from_bytes(read_exact(8), "big")
+            mask = read_exact(4) if b2 & 0x80 else None
+            payload = read_exact(ln)
+            if mask:
+                payload = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+            op = b1 & 0x0F
+            if op == 8:
+                code = int.from_bytes(payload[:2], "big") if len(payload) >= 2 else 0
+                reason = {4004: "the bot token is wrong"}.get(code, payload[2:].decode("utf-8", "replace"))
+                raise ConnectionError(f"gateway closed ({code}): {reason}")
+            if op in (9, 10):
+                continue
+            data += payload
+            if b1 & 0x80:
+                return json.loads(data)
+
+    def send_msg(obj, op=1):
+        payload = json.dumps(obj).encode() if op == 1 else obj
+        mask = os.urandom(4)
+        ln = len(payload)
+        hdr = bytes([0x80 | op]) + (bytes([0x80 | ln]) if ln < 126 else bytes([0x80 | 126]) + ln.to_bytes(2, "big"))
+        s.sendall(hdr + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(payload)))
+
+    try:
+        hello = recv_msg()
+        if hello.get("op") != 10:
+            raise ConnectionError("unexpected first message from the gateway")
+        send_msg({"op": 2, "d": {"token": token, "intents": 0,
+                                 "properties": {"os": "linux", "browser": UA, "device": UA}}})
+        while True:
+            m = recv_msg()
+            if m.get("t") == "READY":
+                u = m["d"]["user"]
+                return u.get("global_name") or u.get("username", "bot")
+    finally:
+        try:
+            send_msg((1000).to_bytes(2, "big"), op=8)
+        except OSError:
+            pass
+        s.close()
+
+
+# --------------------------------------------------------------------------
+# Monitor loop
+# --------------------------------------------------------------------------
+
+SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert")
+HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power")
+UPS_META = ("id", "name")
+KINDS = {"services": SVC_META, "hosts": HOST_META, "ups": UPS_META}
+
+
+class Monitor:
+    """Runs checks, keeps live state, writes history and decides on alerts.
+
+    Everything it shows lives in self.items, keyed by a global id. Items from this
+    machine's own config use their plain id; items reported by a probe are
+    prefixed with "<probe name>." so two sites can both have a "nas".
+    """
+
+    def __init__(self, cfg, store):
+        self.cfg = cfg
+        self.store = store
+        self.mode = cfg["general"]["mode"]
+        self.thr = int(cfg["alerts"]["fail_threshold"])
+        self.alerter = Alerter(cfg, store)
+        self.hosts = HostReader()
+        self.pool = ThreadPoolExecutor(max_workers=16)
+        self.lock = threading.RLock()
+        self.svc, self.host, self.ups = {}, {}, {}   # gid -> live state
+        self.flags = {}       # alert flags, e.g. ("disk", hid, mount) -> True
+        self.guest_prev = {}  # (hid, vmid) -> last seen status
+        self.started = int(time.time())
+        self.last_tick = None
+        self._last_prune = 0
+        self.items = {k: {} for k in KINDS}
+        loc = cfg["general"]["location"]
+        for kind in KINDS:
+            for it in cfg[kind]:
+                self.items[kind][it["id"]] = {**{k: it.get(k) for k in KINDS[kind]}, "location": loc, "source": ""}
+        self.probes = {p["name"]: {"label": p["label"], "token": p["token"], "last": None, "interval": None,
+                                   "alerted": False, "version": ""} for p in cfg["probes"]}
+        # probe mode: rounds waiting to be sent to the server
+        self.outbox = deque(maxlen=max(10, 2 * 86400 // cfg["general"]["interval"]))
+        self._push_ok = None
+        self._state_file = os.path.join(cfg["general"]["data_dir"], "alert_state.json")
+        self._load_alert_state()
+
+    # Alert state survives restarts, so an update doesn't re-send "disk full" or
+    # "on battery", and an outage that spans a restart still gets its recovery message.
+    def _load_alert_state(self):
+        try:
+            with open(self._state_file) as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            return
+        self.flags = {tuple(k.split("\x1f")): True for k in saved.get("flags", [])}
+        for kind, target in (("svc", self.svc), ("host", self.host)):
+            for ident, v in saved.get(kind, {}).items():
+                target[ident] = {"alerted": True, "down_at": v.get("down_at"), "fails": v.get("fails", 0),
+                                 "up": False, "online": False, "since": v.get("down_at")}
+        for name, v in saved.get("probes", {}).items():
+            if name in self.probes:
+                self.probes[name].update(alerted=v.get("alerted", False), last=v.get("last"))
+
+    def _save_alert_state(self):
+        data = {"flags": ["\x1f".join(map(str, k)) for k, v in self.flags.items() if v],
+                "svc": {i: {"down_at": st.get("down_at"), "fails": st.get("fails", 0)} for i, st in self.svc.items() if st.get("alerted")},
+                "host": {i: {"down_at": st.get("down_at"), "fails": st.get("fails", 0)} for i, st in self.host.items() if st.get("alerted")},
+                "probes": {n: {"alerted": p["alerted"], "last": p["last"]} for n, p in self.probes.items()}}
+        tmp = self._state_file + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, self._state_file)
+        except OSError as e:
+            log("could not save alert state:", e)
+
+    # ---- collecting (this machine's own checks) ----
+    def collect(self):
+        svcs, hosts, upss = self.cfg["services"], self.cfg["hosts"], self.cfg["ups"]
+        f_svc = {s["id"]: self.pool.submit(self._safe, CHECKS[s["check"]], s) for s in svcs}
+        f_host = {h["id"]: self.pool.submit(self._read_host, h) for h in hosts}
+        f_ups = {u["id"]: self.pool.submit(self._safe, read_ups, u) for u in upss}
+        return {"ts": int(time.time()),
+                "services": {i: list(f.result()) for i, f in f_svc.items()},
+                "hosts": {i: list(f.result()) for i, f in f_host.items()},
+                "ups": {i: f.result() for i, f in f_ups.items()}}
+
+    @staticmethod
+    def _safe(fn, item):
+        try:
+            return fn(item)
+        except Exception as e:  # noqa: BLE001
+            return (False, None, _short_err(e)) if fn in CHECKS.values() else {"error": _short_err(e)}
+
+    def _read_host(self, h):
+        data, err, watts, ping_ms = None, "", None, None
+        try:
+            if h["kind"] == "ping":
+                ok, ping_ms, err = ping(h["ping"], h.get("timeout", 3))
+                data = {} if ok else None
+            elif h["kind"] == "none":
+                data = {}  # power-only entry, e.g. a smart plug in front of a switch
+            else:
+                data = self.hosts.read(h)
+        except Exception as e:  # noqa: BLE001
+            err = _short_err(e)
+        if h.get("power"):
+            try:
+                watts = round(read_plug(h["power"]), 1)
+            except Exception as e:  # noqa: BLE001
+                log(f"power reading for {h['name']} failed: {_short_err(e)}")
+        return data, err, watts, ping_ms
+
+    # ---- ingesting a round (own or from a probe) ----
+    def ingest(self, rnd, prefix="", live=True):
+        """Store one round of results. live=False only records history (late backlog)."""
+        ts = int(rnd["ts"])
+        rows = []
+        for i, res in rnd.get("services", {}).items():
+            meta = self.items["services"].get(prefix + i)
+            if not meta or not isinstance(res, list) or len(res) != 3:
+                continue
+            up, ms, err = bool(res[0]), _num(res[1]), str(res[2] or "")[:200]
+            rows.append((ts, meta["id"], int(up), ms))
+            if live:
+                self._service_state(meta, ts, up, ms, err)
+        self.store.write("INSERT INTO checks VALUES (?,?,?,?)", rows)
+
+        rows = []
+        for i, res in rnd.get("hosts", {}).items():
+            meta = self.items["hosts"].get(prefix + i)
+            if not meta or not isinstance(res, list) or len(res) != 4:
+                continue
+            data, err, watts, ping_ms = res
+            data = data if isinstance(data, dict) else None
+            d = data or {}
+            disk = max((_num(x.get("pct")) or 0 for x in d.get("disks", []) if isinstance(x, dict)), default=None)
+            rows.append((ts, meta["id"], int(data is not None), _num(d.get("cpu_pct")), _num(d.get("mem_pct")),
+                         disk, _num(d.get("temp_c")), _num(watts), _num(ping_ms)))
+            if live:
+                self._host_state(meta, ts, data, str(err or "")[:200], _num(watts), _num(ping_ms))
+        self.store.write("INSERT INTO metrics VALUES (?,?,?,?,?,?,?,?,?)", rows)
+
+        rows = []
+        for i, res in rnd.get("ups", {}).items():
+            meta = self.items["ups"].get(prefix + i)
+            if not meta or not isinstance(res, dict):
+                continue
+            if "error" not in res:
+                rows.append((ts, meta["id"], _num(res.get("load")), _num(res.get("watts")), _num(res.get("charge")),
+                             _num(res.get("runtime_s")), int(bool(res.get("onbatt")))))
+            if live:
+                self._ups_state(meta, ts, res)
+        if rows:
+            self.store.write("INSERT INTO ups VALUES (?,?,?,?,?,?,?)", rows)
+
+    def tick(self):
+        has_local = any(self.cfg[k] for k in KINDS)
+        rnd = self.collect() if has_local else None
+        if self.mode == "probe":
+            if rnd:
+                self.outbox.append(rnd)
+            self.flush_outbox()
+            self.last_tick = rnd["ts"]
+            return
+        with self.lock:
+            if rnd:
+                self.ingest(rnd)
+            self.check_probes()
+            self.last_tick = int(time.time())
+            if not self.alerter.quiet:
+                self._save_alert_state()
+        if self.last_tick - self._last_prune > 3600:
+            self.store.prune(int(self.cfg["general"]["retention_days"]))
+            self._last_prune = self.last_tick
+
+    def run(self):
+        iv = self.cfg["general"]["interval"]
+        while True:
+            t0 = time.time()
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001
+                log("check round failed:", repr(e))
+            time.sleep(max(1.0, iv - (time.time() - t0)))
+
+    # ---- probe side: send rounds to the server ----
+    def meta_payload(self):
+        return {k: [{f: it.get(f) for f in KINDS[k]} for it in self.cfg[k]] for k in KINDS}
+
+    def flush_outbox(self):
+        pr = self.cfg["probe"]
+        url = pr["server"].rstrip("/") + "/api/push"
+        while self.outbox:
+            batch = list(self.outbox)[:120]
+            body = json.dumps({"probe": pr["name"], "version": 1, "interval": self.cfg["general"]["interval"],
+                               "meta": self.meta_payload(), "rounds": batch}).encode()
+            req = urllib.request.Request(url, data=body, method="POST", headers={
+                "User-Agent": UA, "Content-Type": "application/json", "Authorization": f"Bearer {pr['token']}"})
+            try:
+                with urllib.request.urlopen(req, timeout=20, context=_ssl_ctx(pr.get("verify_tls", True))) as r:
+                    r.read()
+            except Exception as e:  # noqa: BLE001
+                msg = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else _short_err(e)
+                if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+                    msg += " (the server doesn't accept this probe's name and token)"
+                if self._push_ok is not False:
+                    log(f"can't reach the server at {pr['server']}: {msg}. Keeping results and retrying.")
+                self._push_ok = False
+                return
+            for _ in batch:
+                self.outbox.popleft()
+            if self._push_ok is not True:
+                log(f"reporting to {pr['server']} as '{pr['name']}'")
+            self._push_ok = True
+
+    # ---- server side: take rounds from a probe ----
+    def receive(self, name, payload):
+        p = self.probes[name]
+        meta, rounds = payload.get("meta"), payload.get("rounds")
+        if not isinstance(meta, dict) or not isinstance(rounds, list):
+            raise ValueError("bad payload")
+        prefix = name + "."
+        with self.lock:
+            # Replace this probe's items with what it says it checks now.
+            for kind, keys in KINDS.items():
+                for gid in [g for g in self.items[kind] if g.startswith(prefix)]:
+                    del self.items[kind][gid]
+                for it in (meta.get(kind) or [])[:500]:
+                    if not isinstance(it, dict) or not it.get("id") or not it.get("name"):
+                        continue
+                    m = {k: it.get(k) for k in keys}
+                    m["id"] = prefix + str(it["id"])
+                    if kind == "services" and m.get("host"):
+                        m["host"] = prefix + str(m["host"])
+                    if kind == "services":
+                        m["alert"] = m.get("alert") is not False
+                    if kind == "hosts":
+                        m["alert"] = m.get("alert") is not False
+                        m["guest_alerts"] = m.get("guest_alerts") is not False
+                        m["kind"] = m.get("kind") if m.get("kind") in ("agent", "exporter", "local", "ping", "none") else "none"
+                        for k, dflt in (("disk_warn", 90), ("temp_warn", 80), ("drive_temp_warn", 55)):
+                            m[k] = _num(m.get(k)) or dflt
+                    m["location"], m["source"] = p["label"], name
+                    self.items[kind][m["id"]] = m
+            iv = _num(payload.get("interval")) or 60
+            now = int(time.time())
+            good = sorted((r for r in rounds[:5000] if isinstance(r, dict) and _num(r.get("ts"))), key=lambda r: r["ts"])
+            for idx, r in enumerate(good):
+                if r["ts"] > now + 300:
+                    continue
+                fresh = idx == len(good) - 1 and r["ts"] >= now - 3 * iv
+                self.ingest(r, prefix, live=fresh)
+            first_report = p["last"] is None
+            p.update(last=now, interval=iv)
+            if p["alerted"]:
+                p["alerted"] = False
+                self.alerter.send("ok", "probe:" + name, f"✅ {p['label']} is reporting again",
+                                  f"Sent {len(good)} saved round{'s' if len(good) != 1 else ''} of results.")
+            elif first_report:
+                log(f"first report from probe '{name}'")
+
+    def check_probes(self):
+        now = int(time.time())
+        for name, p in self.probes.items():
+            if not p["last"]:
+                continue
+            limit = max(3 * (p["interval"] or 60), 180)
+            if now - p["last"] > limit and not p["alerted"]:
+                p["alerted"] = True
+                self.alerter.send("critical", "probe:" + name, f"🔴 {p['label']} stopped reporting",
+                                  f"No results for {human_dur(now - p['last'])}. The internet connection there, "
+                                  "or the machine running the probe, may be down.")
+
+    def probe_stale(self, source):
+        if not source:
+            return False
+        p = self.probes.get(source)
+        return not p or not p["last"] or time.time() - p["last"] > max(3 * (p["interval"] or 60), 180)
+
+    # ---- state + alerts ----
+    def _service_state(self, s, now, up, ms, err):
+        thr = self.thr
+        st = self.svc.get(s["id"])
+        if st is None:
+            st = self.svc[s["id"]] = {"up": up, "since": self._since_from_db(s["id"], up, now),
+                                      "fails": 0, "alerted": False}
+        st["fails"] = 0 if up else st["fails"] + 1
+        if not up and st["fails"] == 1:
+            st["down_at"] = now
+        # A single failed check is treated as a blip: the tile keeps its old state
+        # until fail_threshold checks in a row have failed.
+        if up != st["up"] and (up or st["fails"] >= thr):
+            st["up"] = up
+            st["since"] = now if up else st.get("down_at", now)
+        st.update(ms=ms, err=err, checked=now)
+        if not s["alert"]:
+            return
+        name = self._label(s)
+        if not up and st["fails"] >= thr and not st["alerted"]:
+            st["alerted"] = True
+            self.alerter.send("critical", s["id"], f"🔴 {name} is down", f"{err or 'No response'}. Checked {s['target']}.")
+        elif up and st["alerted"]:
+            st["alerted"] = False
+            down_for = now - (st.get("down_at") or now)
+            self.alerter.send("ok", s["id"], f"✅ {name} is back up",
+                              f"Down for about {human_dur(down_for)}." + (f" Responding in {ms:.0f} ms." if ms else ""))
+
+    def _label(self, item):
+        """Name for alerts; adds the site when there are several."""
+        return f"{item['name']} ({item['location']})" if self.probes and item.get("location") else item["name"]
+
+    def _since_from_db(self, sid, up, now):
+        r = self.store.q("SELECT MAX(ts) FROM checks WHERE sid=? AND up=?", (sid, int(not up)))
+        return (r[0][0] + 1) if r and r[0][0] else now
+
+    def _flag(self, key, on, on_msg, off_msg, ref):
+        """Send on_msg when a condition starts and off_msg when it clears."""
+        if on and not self.flags.get(key):
+            self.flags[key] = True
+            self.alerter.send(*on_msg[:1], ref, *on_msg[1:])
+        elif not on and self.flags.get(key):
+            self.flags[key] = False
+            if off_msg:
+                self.alerter.send("ok", ref, *off_msg)
+
+    def _host_state(self, h, now, data, err, watts, ping_ms):
+        thr = self.thr
+        st = self.host.setdefault(h["id"], {"fails": 0, "alerted": False, "online": data is not None, "since": now})
+        online = data is not None
+        st["fails"] = 0 if online else st["fails"] + 1
+        if not online and st["fails"] == 1:
+            st["down_at"] = now
+        if online != st["online"] and (online or st["fails"] >= thr):
+            st["online"], st["since"] = online, now
+        if online:
+            st["data"] = data
+            st["seen"] = now
+        st.update(err=err, watts=watts, ping=ping_ms, checked=now)
+        if h["kind"] == "none" or h.get("alert") is False:
+            return
+        name, hid = self._label(h), h["id"]
+        if not online and st["fails"] >= thr and not st["alerted"]:
+            st["alerted"] = True
+            self.alerter.send("critical", hid, f"🔴 {name} is offline",
+                              f"{err or 'No answer'}. " + (f"Last seen {human_dur(now - st['seen'])} ago." if st.get("seen")
+                                                         else "Not seen since the collector started."))
+        elif online and st["alerted"]:
+            st["alerted"] = False
+            self.alerter.send("ok", hid, f"✅ {name} is back online",
+                              f"Offline for about {human_dur(now - (st.get('down_at') or now))}.")
+        if not online:
+            return
+        for d in data.get("disks", []):
+            if not isinstance(d, dict) or not d.get("mount"):
+                continue
+            pct, total, used = _num(d.get("pct")) or 0, _num(d.get("total")) or 0, _num(d.get("used")) or 0
+            self._flag(("disk", hid, d["mount"]), pct >= h["disk_warn"] if not self.flags.get(("disk", hid, d["mount"])) else pct >= h["disk_warn"] - 3,
+                       ("warning", f"🟠 {name}: {d['mount']} is {pct:.0f}% full", f"{(total - used) / 1e9:.0f} GB left of {total / 1e9:.0f} GB."),
+                       (f"✅ {name}: {d['mount']} is back under {h['disk_warn']}%", f"Now {pct:.0f}% full."), hid)
+        t = _num(data.get("temp_c"))
+        if t is not None:
+            hot = t >= h["temp_warn"] if not self.flags.get(("temp", hid)) else t >= h["temp_warn"] - 5
+            self._flag(("temp", hid), hot, ("warning", f"🟠 {name} is running hot", f"CPU at {t:.0f} °C, above your {h['temp_warn']} °C limit."),
+                       (f"✅ {name} has cooled down", f"CPU now {t:.0f} °C."), hid)
+        for dr in data.get("drives", []) or []:
+            if not isinstance(dr, dict) or _num(dr.get("temp_c")) is None:
+                continue
+            t, lim, key = _num(dr["temp_c"]), h["drive_temp_warn"], ("dtemp", hid, str(dr.get("dev")))
+            hot = t >= lim if not self.flags.get(key) else t >= lim - 3
+            self._flag(key, hot, ("warning", f"🟠 {name}: drive {dr.get('dev')} is hot", f"{t:.0f} °C, above your {lim} °C limit."),
+                       (f"✅ {name}: drive {dr.get('dev')} has cooled down", f"Now {t:.0f} °C."), hid)
+        for item in data.get("health", []) or []:
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            self._flag(("health", hid, str(item["name"])), not item.get("ok"),
+                       ("critical", f"🔴 {name}: {item['name']} {str(item.get('detail') or 'has a problem').lower()}",
+                        "Check it soon. A failing drive or degraded pool can lose data."),
+                       (f"✅ {name}: {item['name']} is healthy again", str(item.get("detail") or "")), hid)
+        if h.get("guest_alerts", True):
+            for g in data.get("guests", []) or []:
+                if not isinstance(g, dict) or g.get("id") is None:
+                    continue
+                key = (hid, str(g["id"]))
+                prev, cur = self.guest_prev.get(key), g.get("status")
+                self.guest_prev[key] = cur
+                label = f"{'Container' if g.get('type') == 'ct' else 'VM'} {g['id']}" + (f" ({g.get('name')})" if g.get("name") else "")
+                fkey = ("guest", hid, str(g["id"]))
+                if prev == "running" and cur != "running":
+                    self._flag(fkey, True, ("warning", f"🟠 {name}: {label} stopped", f"It was running and is now {cur}."), None, hid)
+                elif cur == "running" and self.flags.get(fkey):
+                    self._flag(fkey, False, None, (f"✅ {name}: {label} is running again", "It was started again."), hid)
+
+    def _ups_state(self, u, now, res):
+        st = self.ups.setdefault(u["id"], {})
+        if "error" in res:
+            st.update(err=str(res["error"])[:200], checked=now, online=False)
+            return
+        st.update(data=res, err="", checked=now, online=True)
+        name = self._label(u)
+        self._flag(("onbatt", u["id"]), bool(res.get("onbatt")),
+                   ("warning", f"🟠 {name} is on battery",
+                    f"{res.get('charge') or '?'}% charge, about {round((_num(res.get('runtime_s')) or 0) / 60)} min left."),
+                   (f"✅ {name} is back on mains power", f"Battery at {res.get('charge') or '?'}%."), u["id"])
+        self._flag(("lowbatt", u["id"]), bool(res.get("lowbatt")),
+                   ("critical", f"🔴 {name} battery is low", "Hosts may shut down soon."), None, u["id"])
+
+    # ---- API payloads ----
+    def state(self):
+        with self.lock:
+            return self._state()
+
+    def _state(self):
+        now = int(time.time())
+        hour0 = (now // 3600) * 3600 - 23 * 3600
+        hosts = self.items["hosts"]
+        out_s = []
+        for s in self.items["services"].values():
+            stale = self.probe_stale(s["source"])
+            st = {} if stale else self.svc.get(s["id"], {})
+            up = {}
+            for k, (span, _) in RANGES.items():
+                r = self.store.q("SELECT AVG(up), COUNT(*) FROM checks WHERE sid=? AND ts>=?", (s["id"], now - span))
+                up[k] = round(r[0][0] * 100, 3) if r and r[0][1] else None
+            hrs = {t: (u, ms) for t, u, ms in self.store.q(
+                "SELECT (ts/3600)*3600 t, AVG(up), AVG(ms) FROM checks WHERE sid=? AND ts>=? GROUP BY t",
+                (s["id"], hour0))}
+            hours = [{"t": t, "up": hrs[t][0] if t in hrs else None,
+                      "ms": round(hrs[t][1], 1) if t in hrs and hrs[t][1] is not None else None}
+                     for t in range(hour0, hour0 + 24 * 3600, 3600)]
+            h = hosts.get(s.get("host") or "")
+            out_s.append({
+                "id": s["id"], "name": s["name"], "group": s.get("group") or "", "check": s.get("check") or "",
+                "target": s.get("target") or "", "link": s.get("link") or "", "host": s.get("host") or None,
+                "host_name": h["name"] if h else None, "location": s["location"], "stale": stale,
+                "up": st.get("up"), "ms": round(st["ms"], 1) if st.get("ms") is not None else None,
+                "err": st.get("err", ""), "since": st.get("since"), "checked": st.get("checked"),
+                "uptime": up, "hours": hours,
+            })
+        out_h = []
+        for h in hosts.values():
+            stale = self.probe_stale(h["source"])
+            st = {} if stale else self.host.get(h["id"], {})
+            out_h.append({
+                "id": h["id"], "name": h["name"], "kind": h.get("kind") or "none", "link": h.get("link") or "",
+                "location": h["location"], "stale": stale,
+                "online": st.get("online") if h.get("kind") != "none" else None,
+                "since": st.get("since"), "err": st.get("err", ""), "data": st.get("data") or {},
+                "watts": st.get("watts"), "ping": st.get("ping"), "checked": st.get("checked"),
+                "disk_warn": h["disk_warn"], "temp_warn": h["temp_warn"], "drive_temp_warn": h.get("drive_temp_warn", 55),
+                "has_power": bool(h.get("has_power")),
+            })
+        out_u = []
+        for u in self.items["ups"].values():
+            stale = self.probe_stale(u["source"])
+            st = {} if stale else self.ups.get(u["id"], {})
+            out_u.append({"id": u["id"], "name": u["name"], "location": u["location"], "stale": stale,
+                          "online": st.get("online"), "err": st.get("err", ""), "data": st.get("data") or {}})
+        locations = []
+        if any(self.cfg[k] for k in KINDS) or not self.probes:
+            locations.append({"name": self.cfg["general"]["location"], "kind": "server", "last": self.last_tick, "ok": True})
+        for name, p in self.probes.items():
+            locations.append({"name": p["label"], "kind": "probe", "last": p["last"], "ok": not self.probe_stale(name),
+                              "interval": p["interval"]})
+        ev = [{"ts": t, "level": l, "ref": r, "title": ti, "body": b} for t, l, r, ti, b in
+              self.store.q("SELECT ts, level, ref, title, body FROM events WHERE ts>=? ORDER BY ts DESC LIMIT 40", (now - 7 * 86400,))]
+        return {"title": self.cfg["general"]["title"], "now": now, "interval": self.cfg["general"]["interval"],
+                "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
+                "locations": locations, "events": ev, "alert_channels": self.alerter.channels()}
+
+    def history(self, kind, ident, rng):
+        span, b = RANGES.get(rng, RANGES["24h"])
+        since = int(time.time()) - span
+        if kind == "service":
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(up), AVG(ms) FROM checks WHERE sid=? AND ts>=? GROUP BY t ORDER BY t",
+                                (b, b, ident, since))
+            cols = ["up", "ms"]
+        elif kind == "host":
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(cpu), AVG(mem), AVG(disk), AVG(temp), AVG(watts), AVG(online), AVG(ping) "
+                                "FROM metrics WHERE hid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
+            cols = ["cpu", "mem", "disk", "temp", "watts", "online", "ping"]
+        elif kind == "ups":
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(load), AVG(watts), AVG(charge), AVG(onbatt) "
+                                "FROM ups WHERE uid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
+            cols = ["load", "watts", "charge", "onbatt"]
+        else:
+            return None
+        out = {"range": rng, "bucket": b, "from": since, "t": [r[0] for r in rows]}
+        for i, c in enumerate(cols, 1):
+            out[c] = [None if r[i] is None else round(r[i], 3 if c in ("up", "online", "onbatt") else 1) for r in rows]
+        return out
+
+
+def _num(v):
+    """A finite float, or None. Used on everything that comes from a probe or agent."""
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and abs(f) != float("inf") else None
+
+
+# --------------------------------------------------------------------------
+# Web server
+# --------------------------------------------------------------------------
+
+def make_handler(mon, cfg):
+    pw = cfg["general"].get("password", "")
+    web_dir = os.path.join(HERE, "web")
+    cache = {"t": 0, "body": b""}
+    lock = threading.Lock()
+
+    class H(BaseHTTPRequestHandler):
+        server_version = UA
+
+        def _send(self, code, body, ctype="application/json", extra=None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _authed(self):
+            if not pw:
+                return True
+            h = self.headers.get("Authorization", "")
+            if h.startswith("Basic "):
+                try:
+                    _, _, given = base64.b64decode(h[6:]).decode().partition(":")
+                    if hmac.compare_digest(given.encode(), pw.encode()):
+                        return True
+                except Exception:  # noqa: BLE001
+                    pass
+            self._send(401, b"Login required", "text/plain", {"WWW-Authenticate": 'Basic realm="homelab"'})
+            return False
+
+        def do_GET(self):
+            if not self._authed():
+                return
+            u = urllib.parse.urlparse(self.path)
+            if u.path in ("/", "/index.html"):
+                with open(os.path.join(web_dir, "index.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/api/state":
+                with lock:
+                    if time.time() - cache["t"] > 5:
+                        cache["body"] = json.dumps(mon.state()).encode()
+                        cache["t"] = time.time()
+                    body = cache["body"]
+                return self._send(200, body)
+            if u.path == "/api/history":
+                qs = urllib.parse.parse_qs(u.query)
+                res = mon.history(qs.get("type", [""])[0], qs.get("id", [""])[0], qs.get("range", ["24h"])[0])
+                if res is None:
+                    return self._send(400, b'{"error":"bad type"}')
+                return self._send(200, json.dumps(res).encode())
+            if u.path == "/healthz":
+                return self._send(200, b"ok", "text/plain")
+            self._send(404, b"Not found", "text/plain")
+
+        def do_POST(self):
+            # Probes report here. They authenticate with their own token, not the page password.
+            if urllib.parse.urlparse(self.path).path != "/api/push":
+                return self._send(404, b"Not found", "text/plain")
+            auth = self.headers.get("Authorization", "")
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = -1
+            if not 0 < n <= 16 << 20:
+                return self._send(413, b'{"error":"body too large or missing"}')
+            body = self.rfile.read(n)
+            try:
+                payload = json.loads(body)
+                name = str(payload.get("probe", ""))
+            except (ValueError, AttributeError):
+                return self._send(400, b'{"error":"not json"}')
+            p = mon.probes.get(name)
+            given = auth[7:] if auth.startswith("Bearer ") else ""
+            if not p or not hmac.compare_digest(given.encode(), p["token"].encode()):
+                log(f"rejected a report from {self.client_address[0]} (unknown probe or wrong token)")
+                return self._send(403, b'{"error":"unknown probe or wrong token"}')
+            try:
+                mon.receive(name, payload)
+            except (ValueError, TypeError, KeyError) as e:
+                return self._send(400, json.dumps({"error": str(e)[:200]}).encode())
+            cache["t"] = 0
+            self._send(200, b'{"ok":true}')
+
+        def log_message(self, *a):
+            pass
+
+    return H
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=os.environ.get("HOMELAB_DASH_CONFIG", os.path.join(HERE, "config.toml")))
+    ap.add_argument("--once", action="store_true", help="run one round of checks, print the result and exit")
+    ap.add_argument("--test-alert", action="store_true", help="send a test notification to every alert channel and exit")
+    ap.add_argument("--discord-setup", action="store_true", help="log the Discord bot in once and DM you a test message")
+    ap.add_argument("--test-push", action="store_true", help="probe mode: run one round and send it to the server")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    os.makedirs(cfg["general"]["data_dir"], exist_ok=True)
+    store = Store(os.path.join(cfg["general"]["data_dir"], "homelab.db"))
+    mon = Monitor(cfg, store)
+
+    if args.discord_setup:
+        a = cfg["alerts"]
+        if not (a.get("discord_bot_token") and a.get("discord_user_id")):
+            raise SystemExit("Set discord_bot_token and discord_user_id under [alerts] first.")
+        try:
+            name = discord_gateway_identify(a["discord_bot_token"])
+        except Exception as e:  # noqa: BLE001
+            raise SystemExit(f"Could not log the bot in: {_short_err(e)}")
+        print(f"Bot '{name}' logged in to Discord.")
+        try:
+            mon.alerter._discord("ok", "✅ Homelab dashboard connected", "Alerts will arrive here as direct messages.")
+        except urllib.error.HTTPError as e:
+            hint = {50007: "Discord won't let the bot DM you. Make sure you share a server with the bot and "
+                           "allow direct messages from that server's members (server > Privacy settings)."}
+            try:
+                code = json.loads(e.read()).get("code")
+            except Exception:  # noqa: BLE001
+                code = None
+            raise SystemExit(f"The bot couldn't DM you (HTTP {e.code}). {hint.get(code, 'Check discord_user_id.')}")
+        print("Sent you a test DM. Discord alerts are ready.")
+        return
+    if args.test_alert:
+        chans = mon.alerter.channels()
+        if not chans:
+            raise SystemExit("No alert channels are set in [alerts].")
+        mon.alerter._send_all("ok", "✅ Homelab dashboard test", "If you can read this, alerts work.")
+        print("Sent a test to:", ", ".join(chans))
+        return
+    if args.test_push:
+        if mon.mode != "probe":
+            raise SystemExit('--test-push is for mode = "probe".')
+        mon.tick()
+        if mon._push_ok:
+            print(f"Sent one round to {cfg['probe']['server']}. It should show up on the page within a minute.")
+            return
+        raise SystemExit("Couldn't send it. See the message above.")
+    if args.once:
+        mon.alerter.quiet = True
+        mon.mode = "server"  # print here instead of sending to a server
+        mon.tick()
+        st = mon.state()
+        for s in st["services"]:
+            mark = "UP  " if s["up"] else "DOWN"
+            print(f"{mark} {s['name']:<28} {s['ms'] or '':>8} ms  {s['err']}")
+        for h in st["hosts"]:
+            d = h["data"]
+            print(f"{'ON ' if h['online'] else 'OFF'}  {h['name']:<28} cpu {d.get('cpu_pct')}  mem {d.get('mem_pct')}  temp {d.get('temp_c')}  {h['err']}")
+        for u in st["ups"]:
+            print(f"UPS  {u['name']:<28} {u['data'] or u['err']}")
+        return
+
+    counts = f"{len(cfg['services'])} services, {len(cfg['hosts'])} hosts, {len(cfg['ups'])} UPS"
+    if mon.mode == "probe":
+        log(f"Homelab probe '{cfg['probe']['name']}' checking {counts} every {cfg['general']['interval']} s, "
+            f"reporting to {cfg['probe']['server']}")
+        try:
+            mon.run()
+        except KeyboardInterrupt:
+            pass
+        return
+    if cfg["probes"] and not cfg["general"]["password"]:
+        log("warning: probes are set up but [general] password is not. If this server is on the internet, "
+            "anyone who finds it can see your lab. Set a password.")
+    host, _, port = cfg["general"]["listen"].rpartition(":")
+    srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), make_handler(mon, cfg))
+    threading.Thread(target=mon.run, daemon=True).start()
+    log(f"Homelab dashboard on http://{cfg['general']['listen']}  ({counts}; "
+        f"{len(cfg['probes'])} probe{'s' if len(cfg['probes']) != 1 else ''}; "
+        f"alerts: {', '.join(mon.alerter.channels()) or 'none'})")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
