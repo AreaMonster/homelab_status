@@ -849,7 +849,7 @@ class Monitor:
             data, err, watts, ping_ms = res
             data = data if isinstance(data, dict) else None
             d = data or {}
-            disk = max((_num(x.get("pct")) or 0 for x in d.get("disks", []) if isinstance(x, dict)), default=None)
+            disk = max((_num(x.get("pct")) or 0 for x in d.get("disks", []) if isinstance(x, dict) and not x.get("alloc")), default=None)
             rows.append((ts, meta["id"], int(data is not None), _num(d.get("cpu_pct")), _num(d.get("mem_pct")),
                          disk, _num(d.get("temp_c")), _num(watts), _num(ping_ms)))
             if live:
@@ -1067,8 +1067,8 @@ class Monitor:
         if not online:
             return
         for d in data.get("disks", []):
-            if not isinstance(d, dict) or not d.get("mount"):
-                continue
+            if not isinstance(d, dict) or not d.get("mount") or d.get("alloc"):
+                continue  # alloc: thick-LVM allocation, full by design
             pct, total, used = _num(d.get("pct")) or 0, _num(d.get("total")) or 0, _num(d.get("used")) or 0
             self._flag(("disk", hid, d["mount"]), pct >= h["disk_warn"] if not self.flags.get(("disk", hid, d["mount"])) else pct >= h["disk_warn"] - 3,
                        ("warning", f"🟠 {name}: {d['mount']} is {pct:.0f}% full", f"{(total - used) / 1e9:.0f} GB left of {total / 1e9:.0f} GB."),

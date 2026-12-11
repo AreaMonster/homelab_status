@@ -328,8 +328,14 @@ def proxmox_scan():
         if st.get("type") in ("dir", "zfspool", "zfs") or not st.get("active") or not st.get("total"):
             continue  # dir and ZFS storage already show up as mounts
         total, used = int(st["total"]), int(st.get("used") or 0)
-        storage.append({"mount": f"{st['storage']} ({st.get('type')})", "total": total, "used": used,
-                        "pct": round(100.0 * used / total, 1)})
+        item = {"mount": f"{st['storage']} ({st.get('type')})", "total": total, "used": used,
+                "pct": round(100.0 * used / total, 1)}
+        if st.get("type") == "lvm":
+            # Thick LVM: "used" is space handed out to VM disks, not data written.
+            # A full volume group is normal, so it's shown but never alerted on.
+            item["alloc"] = True
+            item["mount"] = f"{st['storage']} (lvm, allocated)"
+        storage.append(item)
     health = []
     try:
         for e in pvesh("/cluster/status"):

@@ -326,7 +326,7 @@ function render(){
   // headline stats
   const watts=S.ups.reduce((a,u)=>a+(u.data?.watts||0),0)||S.hosts.reduce((a,h)=>a+(h.watts||0),0);
   const upAvg=svcs.map(s=>s.uptime[range]).filter(v=>v!=null);
-  const worstDisk=Math.max(-1,...S.hosts.flatMap(h=>(h.data?.disks||[]).map(d=>d.pct||0)));
+  const worstDisk=Math.max(-1,...S.hosts.flatMap(h=>(h.data?.disks||[]).filter(d=>!d.alloc).map(d=>d.pct||0)));
   $('#stats').innerHTML=[
     [`${svcs.length-down.length}/${svcs.length}`,'services up','hero'],
     [`${hosts.length-off.length}/${hosts.length}`,'hosts online'],
@@ -377,7 +377,7 @@ function meter(label,pct,warn,valTxt){const k=sev(pct,warn);return `<div class="
 function renderHosts(){
   const box=$('#hosts');const keep={};for(const c of box.querySelectorAll('[data-chart]'))keep[c.dataset.chart]=c;
   box.innerHTML=state.hosts.map(h=>{
-    const d=h.data||{},disks=d.disks||[],worst=disks.reduce((a,x)=>!a||(x.pct||0)>(a.pct||0)?x:a,null);
+    const d=h.data||{},disks=d.disks||[],worst=disks.filter(x=>!x.alloc).reduce((a,x)=>!a||(x.pct||0)>(a.pct||0)?x:a,null);
     const st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
     const nm=safeUrl(h.link)?`<a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener" style="color:var(--ink)">${esc(h.name)}</a>`:esc(h.name);
     const prof={proxmox:'Proxmox host'+(d.pve_version?' '+d.pve_version:''),baremetal:'Bare metal',vm:d.virt&&!['vm','kvm','qemu','vmware','oracle','microsoft','xen','parallels'].includes(d.virt)?'Container ('+d.virt+')':'Virtual machine'}[d.profile];
