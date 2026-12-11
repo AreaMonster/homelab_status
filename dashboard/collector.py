@@ -312,6 +312,11 @@ def clean_item(kind, raw, sites, site_hosts):
         if host not in site_hosts.get(site, {}):
             raise ValueError("That host isn't checked from the same place. Pick another host or none.")
         out["host"] = host
+    container = _clean_text(raw, "container", 60)
+    if container:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", container):
+            raise ValueError("That isn't a Docker container name.")
+        out["container"] = container
     out["group"] = _clean_text(raw, "group", 40)
     return out
 
@@ -332,7 +337,16 @@ CREATE TABLE IF NOT EXISTS ups (ts INTEGER, uid TEXT, load REAL, watts REAL, cha
 CREATE INDEX IF NOT EXISTS ups_uid_ts ON ups (uid, ts);
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, ref TEXT, title TEXT, body TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+CREATE TABLE IF NOT EXISTS guests (ts INTEGER, hid TEXT, gid INTEGER, cpu REAL, mem REAL, netin REAL, netout REAL);
+CREATE INDEX IF NOT EXISTS guests_hid_ts ON guests (hid, gid, ts);
+CREATE TABLE IF NOT EXISTS diskuse (ts INTEGER, hid TEXT, mount TEXT, used REAL, total REAL);
+CREATE INDEX IF NOT EXISTS diskuse_hid_ts ON diskuse (hid, ts);
 """
+# Columns added after the first release. Old databases get them on start.
+NEW_COLUMNS = {
+    "metrics": ["rx REAL", "tx REAL", "rd REAL", "wr REAL", "load REAL", "iowait REAL", "swap REAL"],
+    "checks": ["players REAL"],
+}
 
 
 class Store:
@@ -341,6 +355,13 @@ class Store:
         self.local = threading.local()
         self.lock = threading.Lock()
         self.db().executescript(SCHEMA)
+        c = self.db()
+        for table, cols in NEW_COLUMNS.items():
+            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col in cols:
+                if col.split()[0] not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+        c.commit()
 
     def db(self):
         c = getattr(self.local, "c", None)
@@ -363,7 +384,7 @@ class Store:
         cut = int(time.time()) - days * 86400
         with self.lock:
             c = self.db()
-            for t in ("checks", "metrics", "ups", "events"):
+            for t in ("checks", "metrics", "ups", "events", "guests", "diskuse"):
                 c.execute(f"DELETE FROM {t} WHERE ts < ?", (cut,))
             c.commit()
 
@@ -1178,7 +1199,7 @@ def discover(nets, progress=None):
 # Monitor loop
 # --------------------------------------------------------------------------
 
-SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui", "public_url")
+SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui", "public_url", "container")
 HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power", "ui", "addr")
 UPS_META = ("id", "name")
 KINDS = {"services": SVC_META, "hosts": HOST_META, "ups": UPS_META}
@@ -1203,6 +1224,7 @@ class Monitor:
         self.lock = threading.RLock()
         self.svc, self.host, self.ups = {}, {}, {}   # gid -> live state
         self.flags = {}       # alert flags, e.g. ("disk", hid, mount) -> True
+        self._disk_slot = {}  # host -> last half-hour a disk usage row was stored
         self.guest_prev = {}  # (hid, vmid) -> last seen status
         self.started = int(time.time())
         self.last_tick = None
@@ -1753,12 +1775,12 @@ class Monitor:
                 continue
             up, ms, err = bool(res[0]), _num(res[1]), str(res[2] or "")[:200]
             info = _clean_info(res[3]) if len(res) == 4 else {}
-            rows.append((ts, meta["id"], int(up), ms))
+            rows.append((ts, meta["id"], int(up), ms, _num(info.get("players"))))
             if live:
                 self._service_state(meta, ts, up, ms, err, info)
-        self.store.write("INSERT INTO checks VALUES (?,?,?,?)", rows)
+        self.store.write("INSERT INTO checks (ts, sid, up, ms, players) VALUES (?,?,?,?,?)", rows)
 
-        rows = []
+        rows, grows, drows = [], [], []
         for i, res in rnd.get("hosts", {}).items():
             meta = self.items["hosts"].get(prefix + i)
             if not meta or not isinstance(res, list) or len(res) != 4:
@@ -1767,11 +1789,31 @@ class Monitor:
             data = data if isinstance(data, dict) else None
             d = data or {}
             disk = max((_num(x.get("pct")) or 0 for x in d.get("disks", []) if isinstance(x, dict) and not x.get("alloc")), default=None)
+            net = d.get("net") if isinstance(d.get("net"), dict) else {}
+            io = d.get("io") if isinstance(d.get("io"), dict) else {}
+            cpu = d.get("cpu") if isinstance(d.get("cpu"), dict) else {}
             rows.append((ts, meta["id"], int(data is not None), _num(d.get("cpu_pct")), _num(d.get("mem_pct")),
-                         disk, _num(d.get("temp_c")), _num(watts), _num(ping_ms)))
+                         disk, _num(d.get("temp_c")), _num(watts), _num(ping_ms),
+                         _num(net.get("rx")), _num(net.get("tx")), _num(io.get("read")), _num(io.get("write")),
+                         _num(d.get("load1")), _num(cpu.get("iowait")), _num(d.get("swap_pct"))))
+            for g in d.get("guests") or []:
+                if isinstance(g, dict) and g.get("status") == "running" and _num(g.get("id")) is not None:
+                    grows.append((ts, meta["id"], int(_num(g["id"])), _num(g.get("cpu_pct")), _num(g.get("mem")),
+                                  _num(g.get("net_in")), _num(g.get("net_out"))))
+            slot = ts // 1800
+            if data is not None and self._disk_slot.get(meta["id"]) != slot:
+                self._disk_slot[meta["id"]] = slot
+                for x in d.get("disks") or []:
+                    if isinstance(x, dict) and x.get("mount") and _num(x.get("total")):
+                        drows.append((ts, meta["id"], str(x["mount"])[:120], _num(x.get("used")), _num(x["total"])))
             if live:
                 self._host_state(meta, ts, data, str(err or "")[:200], _num(watts), _num(ping_ms))
-        self.store.write("INSERT INTO metrics VALUES (?,?,?,?,?,?,?,?,?)", rows)
+        self.store.write("INSERT INTO metrics (ts, hid, online, cpu, mem, disk, temp, watts, ping, rx, tx, rd, wr, load, iowait, swap) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        if grows:
+            self.store.write("INSERT INTO guests VALUES (?,?,?,?,?,?,?)", grows)
+        if drows:
+            self.store.write("INSERT INTO diskuse VALUES (?,?,?,?,?)", drows)
 
         rows = []
         for i, res in rnd.get("ups", {}).items():
@@ -2073,6 +2115,23 @@ class Monitor:
                     self._flag(fkey, True, ("warning", f"🟠 {name}: {label} stopped", f"It was running and is now {cur}."), None, hid)
                 elif cur == "running" and self.flags.get(fkey):
                     self._flag(fkey, False, None, (f"✅ {name}: {label} is running again", "It was started again."), hid)
+            for c in data.get("containers", []) or []:
+                if not isinstance(c, dict) or not c.get("name"):
+                    continue
+                cname = str(c["name"])[:60]
+                key = (hid, "docker:" + cname)
+                prev, cur = self.guest_prev.get(key), str(c.get("state") or "")
+                self.guest_prev[key] = cur
+                fkey = ("docker", hid, cname)
+                if prev == "running" and cur != "running":
+                    why = f"exit code {c.get('exit_code')}" if c.get("exit_code") not in (None, 0) else str(c.get("status") or cur)
+                    self._flag(fkey, True, ("warning", f"🟠 {name}: container {cname} stopped", f"It was running and is now {cur} ({why})."), None, hid)
+                elif cur == "running" and self.flags.get(fkey):
+                    self._flag(fkey, False, None, (f"✅ {name}: container {cname} is running again", str(c.get("status") or "")), hid)
+                hkey = ("dhealth", hid, cname)
+                self._flag(hkey, c.get("health") == "unhealthy" and cur == "running",
+                           ("warning", f"🟠 {name}: container {cname} is unhealthy", "Its health check is failing. " + str(c.get("status") or "")),
+                           (f"✅ {name}: container {cname} is healthy again", str(c.get("status") or "")), hid)
 
     def _ups_state(self, u, now, res):
         st = self.ups.setdefault(u["id"], {})
@@ -2143,6 +2202,7 @@ class Monitor:
                 "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")), "muted_until": self._mute_until(h["id"]),
                 "shared": h["id"] in self.layout["public"],
             })
+        self._link_containers(out_s, out_h)
         out_u = []
         for u in self.items["ups"].values():
             stale = self.probe_stale(u["source"])
@@ -2162,6 +2222,53 @@ class Monitor:
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
                 "can_edit": self.can_edit,
                 "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
+
+    @staticmethod
+    def _target_addr(s):
+        """(host, port) a service is checked on, or (host, None)."""
+        t = s.get("target") or ""
+        if s.get("check") == "http":
+            try:
+                u = urllib.parse.urlsplit(t)
+                return u.hostname or "", u.port or (443 if u.scheme == "https" else 80)
+            except ValueError:
+                return "", None
+        host, _, port = t.rpartition(":")
+        if port.isdigit():
+            return host.strip("[]"), int(port)
+        return t, None
+
+    def _link_containers(self, out_s, out_h):
+        """Attach the Docker container behind each service: the one picked in the
+        editor, or else the one that publishes the service's port on its host."""
+        by_id = {h["id"]: h for h in out_h}
+        by_addr = {}
+        for h in out_h:
+            meta = self.items["hosts"].get(h["id"]) or {}
+            if meta.get("addr"):
+                by_addr.setdefault((h["location"], meta["addr"]), h)
+        for x in out_s:
+            meta = self.items["services"].get(x["id"]) or {}
+            addr, port = self._target_addr(meta)
+            h = by_id.get(x.get("host") or "") or by_addr.get((x["location"], addr))
+            if not h:
+                continue
+            cons = [c for c in (h["data"].get("containers") or []) if isinstance(c, dict)]
+            want = str(meta.get("container") or "")
+            c = next((c for c in cons if c.get("name") == want), None) if want else None
+            auto = False
+            if not c and not want and port:
+                hits = [c for c in cons if port in (c.get("ports") or [])]
+                c, auto = (hits[0], True) if len(hits) == 1 else (None, False)
+            if c:
+                x["container"] = {"name": c.get("name"), "state": c.get("state"), "status": c.get("status"),
+                                  "health": c.get("health") or "", "cpu_pct": c.get("cpu_pct"), "mem": c.get("mem"),
+                                  "restarts": c.get("restarts"), "image": c.get("image"), "host": h["id"],
+                                  "host_name": h["name"], "auto": auto}
+                if not x.get("host_name"):
+                    x["host_name"] = h["name"]
+            elif want:
+                x["container"] = {"name": want, "state": "missing", "host": h["id"], "host_name": h["name"], "auto": False}
 
     def public_state(self):
         """The read-only status page: only what you chose to share, and nothing that
@@ -2198,13 +2305,21 @@ class Monitor:
         span, b = RANGES.get(rng, RANGES["24h"])
         since = int(time.time()) - span
         if kind == "service":
-            rows = self.store.q("SELECT (ts/?)*? t, AVG(up), AVG(ms) FROM checks WHERE sid=? AND ts>=? GROUP BY t ORDER BY t",
-                                (b, b, ident, since))
-            cols = ["up", "ms"]
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(up), AVG(ms), MAX(ms), AVG(players), MAX(players) FROM checks "
+                                "WHERE sid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
+            cols = ["up", "ms", "ms_max", "players", "players_max"]
         elif kind == "host":
-            rows = self.store.q("SELECT (ts/?)*? t, AVG(cpu), AVG(mem), AVG(disk), AVG(temp), AVG(watts), AVG(online), AVG(ping) "
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(cpu), AVG(mem), AVG(disk), AVG(temp), AVG(watts), AVG(online), AVG(ping), "
+                                "AVG(rx), AVG(tx), AVG(rd), AVG(wr), AVG(load), AVG(iowait), AVG(swap), MAX(cpu) "
                                 "FROM metrics WHERE hid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
-            cols = ["cpu", "mem", "disk", "temp", "watts", "online", "ping"]
+            cols = ["cpu", "mem", "disk", "temp", "watts", "online", "ping", "rx", "tx", "rd", "wr", "load", "iowait", "swap", "cpu_max"]
+        elif kind == "guest":
+            hid, _, gid = ident.rpartition("|")
+            if not gid.isdigit():
+                return None
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(cpu), AVG(mem), AVG(netin), AVG(netout) FROM guests "
+                                "WHERE hid=? AND gid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, hid, int(gid), since))
+            cols = ["cpu", "mem", "netin", "netout"]
         elif kind == "ups":
             rows = self.store.q("SELECT (ts/?)*? t, AVG(load), AVG(watts), AVG(charge), AVG(onbatt) "
                                 "FROM ups WHERE uid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
@@ -2213,7 +2328,111 @@ class Monitor:
             return None
         out = {"range": rng, "bucket": b, "from": since, "t": [r[0] for r in rows]}
         for i, c in enumerate(cols, 1):
-            out[c] = [None if r[i] is None else round(r[i], 3 if c in ("up", "online", "onbatt") else 1) for r in rows]
+            out[c] = [None if r[i] is None else round(r[i], 3 if c in ("up", "online", "onbatt") else 2 if c == "load" else 1) for r in rows]
+        return out
+
+    def detail(self, kind, ident, rng):
+        """Everything the detail page shows besides the charts: uptime per range,
+        response time statistics, uptime per day, outages, disk growth and alerts."""
+        span = RANGES.get(rng, RANGES["24h"])[0]
+        now = int(time.time())
+        out = {"kind": kind, "id": ident, "range": rng}
+        if kind == "service":
+            if ident not in self.items["services"]:
+                return None
+            for k, (sp, _) in RANGES.items():
+                r = self.store.q("SELECT AVG(up), COUNT(*) FROM checks WHERE sid=? AND ts>=?", (ident, now - sp))[0]
+                out.setdefault("uptime", {})[k] = None if r[0] is None else round(100 * r[0], 3)
+            ms = sorted(r[0] for r in self.store.q("SELECT ms FROM checks WHERE sid=? AND ts>=? AND up=1 AND ms IS NOT NULL",
+                                                   (ident, now - span)))
+            if ms:
+                pick = lambda p: round(ms[min(len(ms) - 1, int(p * len(ms)))], 1)  # noqa: E731
+                out["ms"] = {"avg": round(sum(ms) / len(ms), 1), "min": round(ms[0], 1), "p50": pick(0.5), "p95": pick(0.95),
+                             "p99": pick(0.99), "max": round(ms[-1], 1), "n": len(ms)}
+            rows = self.store.q("SELECT ts, up FROM checks WHERE sid=? AND ts>=? ORDER BY ts", (ident, now - 30 * 86400))
+            out["checks"] = len(rows)
+            out["daily"] = self._daily(rows, now)
+            out["incidents"] = self._incidents(rows, now)
+            p = self.store.q("SELECT MAX(players), AVG(players) FROM checks WHERE sid=? AND ts>=? AND players IS NOT NULL",
+                             (ident, now - span))[0]
+            if p[0] is not None:
+                out["players"] = {"peak": int(p[0]), "avg": round(p[1], 1)}
+        elif kind == "host":
+            if ident not in self.items["hosts"]:
+                return None
+            for k, (sp, _) in RANGES.items():
+                r = self.store.q("SELECT AVG(online) FROM metrics WHERE hid=? AND ts>=?", (ident, now - sp))[0]
+                out.setdefault("uptime", {})[k] = None if r[0] is None else round(100 * r[0], 3)
+            rows = self.store.q("SELECT ts, online FROM metrics WHERE hid=? AND ts>=? ORDER BY ts", (ident, now - 30 * 86400))
+            out["daily"] = self._daily(rows, now)
+            out["incidents"] = self._incidents(rows, now)
+            out["disks"] = self._disk_growth(ident, now)
+            r = self.store.q("SELECT AVG(cpu), MAX(cpu), AVG(mem), MAX(mem), MAX(temp), AVG(watts), MAX(rx), MAX(tx) "
+                             "FROM metrics WHERE hid=? AND ts>=? AND online=1", (ident, now - span))[0]
+            keys = ("cpu_avg", "cpu_max", "mem_avg", "mem_max", "temp_max", "watts_avg", "rx_max", "tx_max")
+            out["summary"] = {k: (None if v is None else round(v, 1)) for k, v in zip(keys, r)}
+            if out["summary"]["watts_avg"] is not None:
+                out["summary"]["kwh_month"] = round(out["summary"]["watts_avg"] * 24 * 30 / 1000, 1)
+        else:
+            return None
+        ev = self.store.q("SELECT ts, level, title, body FROM events WHERE (ref=? OR ref LIKE ?) AND ts>=? ORDER BY ts DESC LIMIT 30",
+                          (ident, "public:" + ident, now - 30 * 86400))
+        out["events"] = [{"ts": a, "level": b, "title": c, "body": d} for a, b, c, d in ev]
+        return out
+
+    def _daily(self, rows, now):
+        """Uptime per local day for the last 30 days, oldest first."""
+        tz = self._tz()
+        today = datetime.datetime.fromtimestamp(now, tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        days = [today - datetime.timedelta(days=i) for i in range(29, -1, -1)]
+        starts = [int(d.timestamp()) for d in days]
+        acc = [[0, 0] for _ in days]
+        j = 0
+        for ts, up in rows:
+            while j + 1 < len(starts) and ts >= starts[j + 1]:
+                j += 1
+            if ts >= starts[0]:
+                acc[j][0] += 1
+                acc[j][1] += 1 if up else 0
+        return [{"t": st, "up": (round(u / n, 4) if n else None), "n": n} for st, (n, u) in zip(starts, acc)]
+
+    def _incidents(self, rows, now):
+        """Outages: two or more failed checks in a row (one is treated as a blip)."""
+        out, start, fails = [], None, 0
+        for ts, up in rows:
+            if up:
+                if fails >= self.thr and start is not None:
+                    out.append({"start": start, "end": ts, "dur": ts - start, "checks": fails})
+                start, fails = None, 0
+            else:
+                if fails == 0:
+                    start = ts
+                fails += 1
+        if fails >= self.thr and start is not None:
+            out.append({"start": start, "end": None, "dur": now - start, "checks": fails})
+        return out[::-1][:25]
+
+    def _disk_growth(self, hid, now):
+        """Per mount: size now, change per day over the last 7 days, and when it fills up at that pace."""
+        rows = self.store.q("SELECT ts, mount, used, total FROM diskuse WHERE hid=? AND ts>=? ORDER BY ts",
+                            (hid, now - 7 * 86400))
+        by = {}
+        for ts, m, u, t in rows:
+            by.setdefault(m, []).append((ts, u or 0, t or 0))
+        out = {}
+        for m, pts in by.items():
+            if len(pts) < 3 or pts[-1][0] - pts[0][0] < 6 * 3600:
+                out[m] = {"per_day": None, "full_days": None, "since": pts[0][0]}
+                continue
+            n = len(pts)
+            mx = sum(p[0] for p in pts) / n
+            my = sum(p[1] for p in pts) / n
+            sxx = sum((p[0] - mx) ** 2 for p in pts)
+            slope = sum((p[0] - mx) * (p[1] - my) for p in pts) / sxx if sxx else 0  # bytes per second
+            per_day = slope * 86400
+            free = pts[-1][2] - pts[-1][1]
+            out[m] = {"per_day": round(per_day), "since": pts[0][0],
+                      "full_days": round(free / per_day, 1) if per_day > 1e6 and free > 0 else None}
         return out
 
 
@@ -2314,6 +2533,12 @@ def make_handler(mon, cfg):
                 res = mon.history(qs.get("type", [""])[0], qs.get("id", [""])[0], qs.get("range", ["24h"])[0])
                 if res is None:
                     return self._send(400, b'{"error":"bad type"}')
+                return self._send(200, json.dumps(res).encode())
+            if u.path == "/api/detail":
+                qs = urllib.parse.parse_qs(u.query)
+                res = mon.detail(qs.get("type", [""])[0], qs.get("id", [""])[0], qs.get("range", ["24h"])[0])
+                if res is None:
+                    return self._send(404, b'{"error":"not found"}')
                 return self._send(200, json.dumps(res).encode())
             if u.path in ("/planner", "/planner/"):
                 with open(os.path.join(web_dir, "planner.html"), "rb") as f:

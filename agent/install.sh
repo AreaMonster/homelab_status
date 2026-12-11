@@ -35,6 +35,13 @@ if [ "$PROFILE" = vm ]; then
   # Needs no special rights: run as a throwaway user.
   USERLINES="DynamicUser=yes
 ProtectSystem=strict"
+  # To list Docker containers it needs the Docker socket. It only reads from it.
+  # Set AGENT_DOCKER=0 when running this script to leave Docker out.
+  if [ "${AGENT_DOCKER:-1}" != 0 ] && getent group docker >/dev/null 2>&1; then
+    USERLINES="$USERLINES
+SupplementaryGroups=docker"
+    echo "Docker found: the agent will list its containers."
+  fi
 else
   # SMART and pvesh need root. Keep the rest of the system read-only to it.
   USERLINES="User=root
@@ -51,6 +58,7 @@ Wants=network-online.target
 ExecStart=/usr/bin/python3 /opt/homelab-agent/agent.py --profile $PROFILE
 Environment=AGENT_LISTEN=0.0.0.0:9101
 Environment=AGENT_TOKEN=${AGENT_TOKEN:-}
+Environment=AGENT_DOCKER=${AGENT_DOCKER:-1}
 $USERLINES
 ProtectHome=read-only
 NoNewPrivileges=yes

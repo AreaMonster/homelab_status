@@ -38,8 +38,8 @@ button.ghost{background:none}
 .seg button{border:0;border-radius:0;background:none;color:var(--mute)}
 .seg button+button{border-left:1px solid var(--line)}
 .seg button[aria-pressed=true]{background:var(--panel2);color:var(--ink);font-weight:600}
-.stats{display:flex;flex-wrap:wrap;gap:8px 40px;margin-top:22px}
-.stat b{display:block;font:300 34px/1.1 "Inter Tight",sans-serif}
+.stats{display:flex;flex-wrap:wrap;gap:8px 32px;margin-top:22px;align-items:flex-end}
+.stat b{display:block;font:300 30px/1.1 "Inter Tight",sans-serif;white-space:nowrap}
 .stat.hero b{font-size:clamp(48px,7vw,64px)}
 .stat span{color:var(--mute);font-size:14px}
 main.band{padding-top:12px}
@@ -205,6 +205,67 @@ button[aria-pressed=true].tog{background:var(--rose);border-color:var(--rose);co
 @keyframes spin{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 @media(max-width:600px){.mt{grid-template-columns:76px minmax(0,1fr) 96px}.stats{gap:8px 24px}}
+/* detail pages */
+dialog.wide{width:min(1180px,96vw);max-height:94vh;padding:26px 28px}
+dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.dmeta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--mute);font-size:14px;margin-top:6px}
+.dmeta b{color:var(--ink);font-weight:500}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:18px}
+.kpi{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.kpi b{display:block;font:500 22px/1.2 "Inter Tight",sans-serif;font-variant-numeric:tabular-nums}
+.kpi span{color:var(--mute);font-size:13px}
+.kpi.bad b{color:var(--rose)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:6px 28px}
+.dsec{margin-top:28px}
+.dsec>h3{font-size:16px;margin-bottom:8px;display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.dsec>h3 small{font:400 13px Inter,sans-serif;color:var(--mute)}
+.dtbl{overflow:auto;max-height:440px;border:1px solid var(--line);border-radius:10px}
+.dtbl table{font-size:14px}
+.dtbl th{background:var(--panel);padding:8px 10px;white-space:nowrap}
+.dtbl td{padding:7px 10px;vertical-align:middle}
+.dtbl th[data-sort]{cursor:pointer;user-select:none}
+.dtbl th[data-sort]:hover{color:var(--ink)}
+.dtbl th[aria-sort=ascending]::after{content:" ↑"}.dtbl th[aria-sort=descending]::after{content:" ↓"}
+.dtbl td.n,.dtbl th.n{text-align:right;white-space:nowrap}
+.dtbl tr.off td{color:var(--mute)}
+.dtbl tr.grp td{background:#ffffff06;color:var(--mute);font-size:13px;font-weight:600;padding:5px 10px}
+.dtbl td>svg,.dtbl td>a>svg{width:14px;height:14px;vertical-align:-2px}
+.dtbl tr.click{cursor:pointer}
+.dtbl tr.click:hover td{background:#ffffff08}
+.dtbl tr.exp>td{padding:4px 12px 14px;background:#ffffff05}
+.dtbl small{color:var(--mute);font-size:12px}
+.mini{display:inline-block;width:64px;height:6px;border-radius:3px;background:#ffffff14;overflow:hidden;vertical-align:middle;margin-right:8px}
+.mini i{display:block;height:100%;background:var(--dusk);border-radius:3px}
+.mini i.w{background:var(--warn)}.mini i.c{background:var(--crit)}
+.cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(26px,1fr));gap:4px;align-items:end;height:56px;margin-top:6px}
+.cores i{display:block;background:var(--s1);border-radius:3px 3px 1px 1px;min-height:2px}
+.cores span{display:flex;flex-direction:column;justify-content:flex-end;height:100%;background:#ffffff0c;border-radius:3px}
+.memstack{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#ffffff14;margin-top:8px;gap:2px}
+.memstack i{display:block;height:100%}
+.legend2{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute);margin-top:6px}
+.legend2 i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.live{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+.live .kpi{padding:12px 14px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;border:1px solid var(--line);border-radius:99px;padding:1px 8px;color:var(--mute);white-space:nowrap}
+.chip.bad{color:var(--rose);border-color:#dc3c3d88}
+.chip.good{color:#7fe08d;border-color:#0aac2366}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.daily{display:grid;grid-template-columns:repeat(30,1fr);gap:3px;margin-top:6px}
+.daily i{height:34px;border-radius:3px;background:#ffffff14}
+.daily i.g{background:var(--good)}.daily i.w{background:var(--warn)}.daily i.c{background:var(--crit)}
+.daily i:hover,.daily i:focus-visible{outline:2px solid var(--ink)}
+.inc{list-style:none;margin:0;padding:0}
+.inc li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:start;padding:8px 2px;border-bottom:1px solid #2f2234;font-size:14px}
+.inc li svg{width:16px;height:16px;margin-top:2px}
+.inc small{display:block;color:var(--mute);font-size:13px}
+.inc time{color:var(--mute);font-size:13px;white-space:nowrap}
+.dk{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mute);min-width:0}
+.dk svg{width:14px;height:14px;flex:none}
+.dk b{color:var(--ink);font-weight:600}
+.dk span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cardsum{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.card .hd h3 a{color:var(--ink)}
+@media(max-width:700px){dialog.wide{padding:18px 14px}}
 @media(prefers-reduced-motion:reduce){svg.plot{transition:none}}
 </style>
 </head>
@@ -295,6 +356,13 @@ const fmtWhen=(ts,span)=>new Date(ts*1000).toLocaleString([],span>86400*2?{month
 const ago=ts=>ts?fmtDur(nowS()-ts)+' ago':'never';
 const nowS=()=>Math.floor(Date.now()/1000);
 const sev=(v,warn)=>v==null?'':v>=warn?'c':v>=warn-10?'w':'';
+const fmtBytes=b=>{if(b==null)return '–';const u=['B','KB','MB','GB','TB','PB'];let i=0;b=Math.abs(b);while(b>=1000&&i<u.length-1){b/=1000;i++;}return (b>=100||i===0?Math.round(b):b.toFixed(1))+' '+u[i];};
+const fmtRate=b=>{if(b==null)return '–';let v=b*8;const u=['bit/s','kbit/s','Mbit/s','Gbit/s'];let i=0;while(v>=1000&&i<3){v/=1000;i++;}return (v>=100||i===0?Math.round(v):v.toFixed(1))+' '+u[i];};
+const fmtIO=b=>b==null?'–':fmtBytes(b)+'/s';
+const mini=(pct,warn=90)=>`<span class="mini"><i class="${sev(pct,warn)}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></span>`;
+const PROFILE_TXT=d=>({proxmox:'Proxmox host'+(d.pve_version?' '+d.pve_version:''),baremetal:'Bare metal',vm:d.virt&&!['vm','kvm','qemu','vmware','oracle','microsoft','xen','parallels'].includes(d.virt)?'Container ('+d.virt+')':'Virtual machine'})[d.profile];
+const DOCKER='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8.2h12.6c.3-1 .9-1.6 1.9-1.8-.4-.6-1.1-.8-1.8-.7-.1-.6-.5-1.1-1-1.4l-.3.4c-.4.5-.5 1.2-.3 1.8H1z" fill="#3b9ce8"/><rect x="2.6" y="5.4" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="4.8" y="5.4" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="7" y="5.4" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="4.8" y="3.2" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="7" y="3.2" width="1.8" height="1.6" fill="#3b9ce8"/><path d="M1.2 9c.4 2.8 2.5 4.4 5.6 4.4 3.6 0 6-1.7 7-4.4z" fill="#3b9ce8"/></svg>';
+const cState=c=>c.state==='running'?(c.health==='unhealthy'?'warn':'up'):c.state==='missing'?'unk':c.state==='restarting'?'warn':'down';
 
 // ---------- data access ----------
 async function getJSON(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(r.status);if(!(r.headers.get('content-type')||'').includes('json'))throw new Error('not json');return r.json();}
@@ -313,7 +381,7 @@ async function history(type,id){
 // ---------- chart ----------
 // One-axis line chart drawn at its own width: hairline grid, 2px lines, end dots with a
 // surface ring, crosshair + tooltip listing every series, arrow keys to step, and a table view.
-function lineChart(box,{d,series,unit,yMax,fmt,label,h=150}){
+function lineChart(box,{d,series,unit,yMax,fmt,label,h=150,noTable,stack}){
   box.innerHTML='';
   const ttl=document.createElement('div');ttl.className='ttl';
   const name=document.createElement('span');name.textContent=label;ttl.append(name);
@@ -321,7 +389,7 @@ function lineChart(box,{d,series,unit,yMax,fmt,label,h=150}){
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.classList.add('plot');svg.setAttribute('tabindex','0');svg.setAttribute('role','img');
   const tip=document.createElement('div');tip.className='tip';
   const det=document.createElement('details');det.className='tbl';det.innerHTML='<summary>Data table</summary><div class="scroll"></div>';
-  box.append(ttl,svg,tip,det);
+  box.append(ttl,svg,tip);if(!noTable)box.append(det);
   const t=d.t||[],span=RANGE_SPAN[d.range]||86400,to=nowS(),from=to-span;
   const vals=series.flatMap(s=>(d[s.key]||[]).filter(v=>v!=null));
   svg.setAttribute('aria-label',`${label}, ${d.range}. ${series.map(s=>{const a=(d[s.key]||[]).filter(v=>v!=null);return a.length?`${s.name} latest ${fmt(a[a.length-1])}`:`${s.name} no data`;}).join('. ')}.`);
@@ -417,6 +485,9 @@ function render(){
   // headline stats
   const watts=S.ups.reduce((a,u)=>a+(u.data?.watts||0),0)||S.hosts.reduce((a,h)=>a+(h.watts||0),0);
   const upAvg=svcs.map(s=>s.uptime[range]).filter(v=>v!=null);
+  const liveH=S.hosts.filter(h=>h.online!==false&&!h.stale),netOn=liveH.filter(h=>h.data?.net?.rx!=null&&!['vm'].includes(h.data?.profile)||h.data?.net?.rx!=null&&!liveH.some(p=>p.data?.profile==='proxmox'));
+  const rx=netOn.reduce((a,h)=>a+(h.data.net.rx||0),0),tx=netOn.reduce((a,h)=>a+(h.data.net.tx||0),0);
+  const cons=liveH.flatMap(h=>h.data?.containers||[]),gs=liveH.flatMap(h=>h.data?.guests||[]);
   const worstDisk=Math.max(-1,...S.hosts.flatMap(h=>(h.data?.disks||[]).filter(d=>!d.alloc).map(d=>d.pct||0)));
   $('#stats').innerHTML=[
     [`${svcs.length-down.length}/${svcs.length}`,'services up','hero'],
@@ -424,6 +495,9 @@ function render(){
     [upAvg.length?fmtUp(upAvg.reduce((a,b)=>a+b,0)/upAvg.length):'–',`average uptime, last ${rangeName()}`],
     [watts?Math.round(watts)+' W':'–',S.ups.length?'power draw at the UPS':'power from smart plugs'],
     [worstDisk>=0?Math.round(worstDisk)+'%':'–','fullest disk'],
+    ...(netOn.length?[[`↓${fmtRate(rx).replace(/\.\d /,' ')}`,`network now, ↑${fmtRate(tx).replace(/\.\d /,' ')} out`]]:[]),
+    ...(cons.length?[[`${cons.filter(c=>c.state==='running').length}/${cons.length}`,'Docker containers running']]:[]),
+    ...(gs.length?[[`${gs.filter(g=>g.status==='running').length}/${gs.length}`,'VMs and LXCs running']]:[]),
   ].map(([b,s,c])=>`<div class="stat ${c||''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
   renderAttn();renderServices();renderHosts();renderUps();renderEvents();
   $('#foot').textContent=(demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.';
@@ -468,17 +542,18 @@ function renderServices(){
     const I=s.info||{},cd=[I.cert_days,s.public?.info?.cert_days].filter(v=>v!=null).sort((a,b)=>a-b)[0];
     const infoRow=(I.players!=null?`<div class="pub" title="${esc(I.motd||'')}">${ICON.up.replace('var(--good)','var(--dusk)')}<span><b>${I.players}${I.max!=null?' / '+I.max:''}</b> players${I.version?' · '+esc(I.version):''}${I.motd?' · '+esc(I.motd):''}</span></div>`:'')+
       (cd!=null&&cd<30?`<div class="paused" style="${cd<0?'color:var(--rose)':''}">${ICON.warn}${cd<0?'Certificate expired':`Certificate expires in ${Math.max(0,Math.floor(cd))} day${Math.floor(cd)===1?'':'s'}`}</div>`:'');
+    const C=s.container,conRow=C?`<div class="dk" title="${esc((C.auto?'Found by its port. ':'')+(C.image||''))}">${DOCKER}<span><b>${esc(C.name)}</b> · ${C.state==='missing'?'not found on '+esc(C.host_name):esc(C.health==='unhealthy'?'unhealthy':C.state)}${C.state==='running'&&C.cpu_pct!=null?' · '+esc(fmtPct(C.cpu_pct,1))+' CPU':''}${C.state==='running'&&C.mem?' · '+esc(fmtBytes(C.mem)):''}${C.restarts?` · ${C.restarts} restart${C.restarts>1?'s':''}`:''}</span></div>`:'';
     const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
     const nm=safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.name)}</a>`:esc(s.name);
     const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
     return `<article class="tile ${isDown(s)?'down':''}" data-id="${esc(s.id)}"${custom?' draggable="true"':''}>
       <div class="hd"><div><h3>${nm}</h3><div class="where" title="${esc(where)}">${locTag(s)}${esc(where)}</div></div>${st}</div>
       <div class="nums"><span><b>${esc(fmtMs(s.ms).replace(' ms',''))}</b>ms</span><span><b>${esc(fmtUp(s.uptime[range]))}</b>up, ${esc(rangeName())}</span></div>
-      ${pubRow}${infoRow}${pausedHTML(s)}
+      ${pubRow}${conRow}${infoRow}${pausedHTML(s)}
       ${stripHTML(s.hours.map(h=>({...h,b:3600})))}
       <div class="stripax"><span>24 h ago</span><span>now</span></div>
       ${custom?arrHTML(s):`<div class="ft">${s.stale?`<span class="empty" style="font-size:13px">${esc(staleTxt(s))}</span>`:s.up===false?`<span class="err">${esc(s.err||'No response')} · since ${esc(fmtTime(s.since))}</span>`:`<span class="empty" style="font-size:13px">${s.since?(s.up?'Up':'Down')+' for '+esc(fmtDur(nowS()-s.since)):''}</span>`}
-      <span>${canEdit(s)?`<button class="sm ghost" data-edit="services|${esc(s.id)}">Edit</button>`:''}<button class="sm ghost" data-hist="${esc(s.id)}">History</button></span></div>`}</article>`;};
+      <span>${canEdit(s)?`<button class="sm ghost" data-edit="services|${esc(s.id)}">Edit</button>`:''}<button class="sm ghost" data-hist="${esc(s.id)}">Details</button></span></div>`}</article>`;};
   const head=g=>{const n=groups[g].length,dn=groups[g].filter(isDown).length,open=q||!collapsed.has(g);
     return `<div class="grph"><h3 style="margin:0"><button class="grpbtn" data-grp="${esc(g)}" aria-expanded="${open}">${CHEV}${esc(g||'Other')} <small class="${dn?'bad':''}">${n}${dn?` · ${dn} down`:''}</small></button></h3>${custom&&names.length>1?`<span class="arr"><button class="sm" data-gmove="-1" data-g="${esc(g)}" aria-label="Move group ${esc(g||'Other')} up">↑</button><button class="sm" data-gmove="1" data-g="${esc(g)}" aria-label="Move group ${esc(g||'Other')} down">↓</button></span>`:''}</div>`;};
   $('#services').innerHTML=!S.services.length?'':!shown.length?'<p class="empty">No services match your search.</p>':names.map(g=>(names.length>1||g?head(g):'')+`<div class="tiles" data-cont="services"${!q&&collapsed.has(g)&&(names.length>1||g)?' hidden':''}>${groups[g].map(tile).join('')}</div>`).join('');
@@ -493,69 +568,55 @@ function renderHosts(){
   box.innerHTML=hs.map(h=>{
     const d=h.data||{},disks=d.disks||[],worst=disks.filter(x=>!x.alloc).reduce((a,x)=>!a||(x.pct||0)>(a.pct||0)?x:a,null);
     const st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
-    const nm=safeUrl(h.link)?`<a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener" style="color:var(--ink)">${esc(h.name)}</a>`:esc(h.name);
-    const prof={proxmox:'Proxmox host'+(d.pve_version?' '+d.pve_version:''),baremetal:'Bare metal',vm:d.virt&&!['vm','kvm','qemu','vmware','oracle','microsoft','xen','parallels'].includes(d.virt)?'Container ('+d.virt+')':'Virtual machine'}[d.profile];
-    const kindTxt=prof||{agent:'agent',exporter:'node_exporter',local:'this machine',ping:'ping only',none:'power only'}[h.kind];
-    const meta=[kindTxt,d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.stale?staleTxt(h):h.online===false?h.err||'no answer':''].filter(Boolean).join(' · ');
-    const rich=['agent','exporter','local'].includes(h.kind);
+    const nm=`<a href="#" data-host="${esc(h.id)}">${esc(h.name)}</a>`;
+    const kindTxt=PROFILE_TXT(d)||{agent:'agent',exporter:'node_exporter',local:'this machine',ping:'ping only',none:'power only'}[h.kind];
+    const meta=[kindTxt,d.os?d.os.replace(/ GNU\/Linux| LTS|\s*\(.*\)/g,''):'',d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.stale?staleTxt(h):h.online===false?h.err||'no answer':''].filter(Boolean).join(' · ');
+    const rich=['agent','exporter','local'].includes(h.kind),live=h.online!==false&&!h.stale;
+    const g=d.guests||[],gRun=g.filter(x=>x.status==='running').length;
+    const c=d.containers||[],cRun=c.filter(x=>x.state==='running').length,cBad=c.filter(x=>x.state!=='running'||x.health==='unhealthy');
+    const hl=d.health||[],hBad=hl.filter(x=>!x.ok);
+    const chips=[
+      g.length?`<span class="chip">${gRun}/${g.length} VMs and containers running</span>`:'',
+      c.length?`<span class="chip ${cBad.some(x=>x.health==='unhealthy'||x.state==='restarting')?'bad':''}">${DOCKER.replace('aria-hidden','style="width:13px;height:13px" aria-hidden')}${cRun}/${c.length} Docker</span>`:'',
+      hl.length?`<span class="chip ${hBad.length?'bad':'good'}">${hBad.length?hBad.length+' health problem'+(hBad.length>1?'s':''):hl.length+' health check'+(hl.length>1?'s':'')+' OK'}</span>`:'',
+      d.procs?`<span class="chip">${d.procs} processes</span>`:''].filter(Boolean).join('');
+    const net=d.net||{},io=d.io||{};
     return `<article class="card ${h.online===false?'off':''}" data-id="${esc(h.id)}"${custom?' draggable="true"':''}>
       <div class="hd"><div><h3>${nm}</h3><div class="meta">${locTag(h)}${esc(meta)}</div>${pausedHTML(h)}</div>${st}</div>
       ${custom?`<div style="margin-bottom:12px">${arrHTML(h)}</div>`:''}
-      ${rich&&h.online!==false?`<div class="meters">
+      ${rich&&live?`<div class="meters">
         ${meter('CPU',d.cpu_pct,90,fmtPct(d.cpu_pct))}
         ${meter('Memory',d.mem_pct,95,d.mem_total?`${fmtGB(d.mem_used).replace(/ [GT]B$/,'')} / ${fmtGB(d.mem_total)}`:fmtPct(d.mem_pct))}
         ${worst?meter(disks.length>1?'Fullest disk':'Disk',worst.pct,h.disk_warn,fmtPct(worst.pct)):''}
-      </div>
-      ${disks.length>1?`<div class="disks">${disks.map(x=>`${esc(x.mount)} ${esc(fmtPct(x.pct))} of ${esc(fmtGB(x.total))}`).join(' · ')}</div>`:''}`:''}
+      </div>`:''}
       <div class="facts">
-        ${d.temp_c!=null?`<span>${d.temp_c>=h.temp_warn?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}<b>${Math.round(d.temp_c)} °C</b> CPU</span>`:''}
-        ${h.watts!=null?`<span><b>${Math.round(h.watts)} W</b> at the plug</span>`:''}
-        ${d.load1!=null?`<span><b>${d.load1.toFixed(2)}</b> load${d.cores?' on '+d.cores+' cores':''}</span>`:''}
+        ${live&&net.rx!=null?`<span title="Network, received and sent"><b>↓ ${esc(fmtRate(net.rx))}</b> <b>↑ ${esc(fmtRate(net.tx))}</b></span>`:''}
+        ${live&&io.read!=null?`<span title="Disk reads and writes">disk <b>${esc(fmtIO(io.read+io.write))}</b></span>`:''}
+        ${live&&d.temp_c!=null?`<span>${d.temp_c>=h.temp_warn?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}<b>${Math.round(d.temp_c)} °C</b> CPU</span>`:''}
+        ${h.watts!=null?`<span><b>${Math.round(h.watts)} W</b></span>`:''}
+        ${live&&d.load1!=null?`<span><b>${d.load1.toFixed(2)}</b> load${d.cores?' · '+d.cores+' cores':''}</span>`:''}
         ${h.ping!=null?`<span><b>${esc(fmtMs(h.ping))}</b> ping</span>`:''}
       </div>
-      ${h.online!==false&&!h.stale?healthHTML(h,d)+guestsHTML(d):''}
-      ${d.pve_error||d.note?`<div class="note">${esc(d.pve_error||d.note)}</div>`:''}
+      ${live&&chips?`<div class="cardsum">${chips}</div>`:''}
+      ${live&&hBad.length?`<div class="health">${hBad.map(x=>`<div>${ICON.down}<span>${esc(x.name)}</span><span class="d">${esc(x.detail||'')}</span></div>`).join('')}</div>`:''}
+      ${live&&cBad.filter(x=>x.health==='unhealthy'||x.state==='restarting'||(x.state==='exited'&&x.exit_code)).length?`<div class="health">${cBad.filter(x=>x.health==='unhealthy'||x.state==='restarting'||(x.state==='exited'&&x.exit_code)).slice(0,4).map(x=>`<div>${ICON[cState(x)]}<span>${esc(x.name)}</span><span class="d">${esc(x.status||x.state)}</span></div>`).join('')}</div>`:''}
+      ${d.pve_error||d.docker_error||d.note?`<div class="note">${esc(d.pve_error||d.docker_error||d.note)}</div>`:''}
       <div class="chart" data-chart="${esc(h.id)}|pct"></div>
-      <div class="chart" data-chart="${esc(h.id)}|temp" hidden></div>
-      <div class="chart" data-chart="${esc(h.id)}|watts" hidden></div>
-      ${canEdit(h)&&!custom?`<div class="ft"><button class="sm ghost" data-edit="hosts|${esc(h.id)}">Edit</button></div>`:''}
+      ${!custom?`<div class="ft" style="justify-content:space-between">${safeUrl(h.link)?`<a class="btn" style="min-height:36px;font-size:14px;padding:0 10px" href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener">Open web UI</a>`:'<span></span>'}<span style="display:flex;gap:4px">${canEdit(h)?`<button class="sm ghost" data-edit="hosts|${esc(h.id)}">Edit</button>`:''}<button class="sm" data-host="${esc(h.id)}">Details</button></span></div>`:''}
     </article>`;}).join('')||(state.hosts.length?'<p class="empty">No hosts match your search.</p>':`<p class="empty">No hosts yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[hosts]] to config.toml.'}</p>`);
-  $('#hostNote').textContent=custom?'Drag cards, or use the arrows, to reorder.':'Charts show the selected range. Hover or use arrow keys for exact values.';
+  $('#hostNote').textContent=custom?'Drag cards, or use the arrows, to reorder.':'Click a host for every chart, its disks, VMs, containers and processes.';
   box.dataset.cont='hosts';
-  // reuse already-drawn charts so a refresh doesn't flash
   for(const c of box.querySelectorAll('[data-chart]'))if(keep[c.dataset.chart]&&keep[c.dataset.chart]._range===range){c.replaceWith(keep[c.dataset.chart]);}
   drawHostCharts();
 }
-// disk health (SMART, ZFS, RAID, quorum): problems up front, the rest folded away
-function healthHTML(h,d){
-  const items=d.health||[],drives=(d.drives||[]).filter(x=>x.temp_c!=null);
-  if(!items.length&&!drives.length)return '';
-  const bad=items.filter(x=>!x.ok),good=items.filter(x=>x.ok);
-  const row=x=>`<div>${x.ok?ICON.up:ICON.down}<span>${esc(x.name)}</span><span class="d">${esc(x.detail||'')}</span></div>`;
-  const dt=drives.map(x=>`<div>${x.temp_c>=(h.drive_temp_warn||55)?ICON.warn:ICON.up}<span>${esc((x.dev||'').replace('/dev/',''))} ${esc(x.model||'')}</span><span class="d">${Math.round(x.temp_c)} °C${x.hours!=null?' · '+Math.round(x.hours/24).toLocaleString()+' days powered on':''}</span></div>`).join('');
-  return (bad.length?`<div class="health">${bad.map(row).join('')}</div>`:'')+
-    (good.length||dt?`<details class="more"><summary>${bad.length?'':ICON.up}${good.length?`${good.length} health check${good.length>1?'s':''} OK`:'Drives'}${drives.length?`, ${drives.length} drive${drives.length>1?'s':''}`:''}</summary><div class="health">${good.map(row).join('')}${dt}</div></details>`:'');
-}
-// Proxmox guests: running first, compact table
-function guestsHTML(d){
-  const g=d.guests;if(!g||!g.length)return '';
-  const run=g.filter(x=>x.status==='running').length;
-  const rows=[...g].sort((a,b)=>(b.status==='running')-(a.status==='running')||a.id-b.id).map(x=>`<tr class="${x.status==='running'?'':'off'}"><td>${x.status==='running'?ICON.up:ICON.unk}</td><td>${esc(x.id)}</td><td>${esc(x.name||'')}<span class="empty"> ${x.type==='ct'?'CT':'VM'}</span></td><td>${x.status==='running'?esc(fmtPct(x.cpu_pct)):esc(x.status)}</td><td>${x.status==='running'&&x.maxmem?esc(fmtGB(x.mem).replace(/ [GT]B$/,'')+' / '+fmtGB(x.maxmem)):''}</td></tr>`).join('');
-  return `<div class="guests"><div class="gh"><span>VMs and containers</span><span>${run} of ${g.length} running</span></div><details class="more" ${g.length<=8?"open":""}><summary>List of ${g.length}</summary><div class="scroll"><table><thead><tr><th></th><th>ID</th><th>Name</th><th>CPU</th><th>Memory</th></tr></thead><tbody>${rows}</tbody></table></div></details></div>`;
-}
 async function drawHostCharts(){
   for(const h of state.hosts){
-    const rich=['agent','exporter','local'].includes(h.kind);
+    const box=document.querySelector(`[data-chart="${CSS.escape(h.id+'|pct')}"]`);if(!box||box._range===range)continue;
     let d;try{d=await history('host',h.id);}catch(_){continue;}
-    const get=k=>document.querySelector(`[data-chart="${CSS.escape(h.id+'|'+k)}"]`);
     const has=k=>(d[k]||[]).some(v=>v!=null);
-    const box=get('pct');
-    if(rich&&box&&!['cpu','mem','disk'].some(has))box.hidden=true;
-    else if(rich&&box){lineChart(box,{d,label:'Usage',unit:'%',yMax:100,fmt:(v,ax)=>v==null?'–':ax?v+'%':v.toFixed(1)+'%',series:[{key:'cpu',name:'CPU',color:SERIES[0]},{key:'mem',name:'Memory',color:SERIES[1]},{key:'disk',name:'Disk',color:SERIES[2]}]});box._range=range;}
-    else if(box&&h.kind==='ping'){lineChart(box,{d,label:'Ping',fmt:(v,ax)=>v==null?'–':ax?num(v):fmtMs(v),series:[{key:'ping',name:'Ping',color:SERIES[0]}],h:110});box._range=range;}
-    else if(box)box.hidden=true;
-    const tb=get('temp');if(tb&&has('temp')){tb.hidden=false;lineChart(tb,{d,label:'CPU temperature',fmt:(v,ax)=>v==null?'–':ax?num(v)+'°':v.toFixed(1)+' °C',series:[{key:'temp',name:'Temperature',color:SERIES[1]}],h:110});tb._range=range;}
-    const wb=get('watts');if(wb&&has('watts')){wb.hidden=false;lineChart(wb,{d,label:'Power at the plug',fmt:(v,ax)=>v==null?'–':ax?num(v):v.toFixed(1)+' W',series:[{key:'watts',name:'Power',color:SERIES[2]}],h:110});wb._range=range;}
+    if(['agent','exporter','local'].includes(h.kind)&&['cpu','mem'].some(has)){lineChart(box,{d,label:'Usage, '+rangeName(),unit:'%',yMax:100,fmt:(v,ax)=>v==null?'–':ax?v+'%':v.toFixed(1)+'%',series:[{key:'cpu',name:'CPU',color:SERIES[0]},{key:'mem',name:'Memory',color:SERIES[1]}],h:110,noTable:true});box._range=range;}
+    else if(h.kind==='ping'&&has('ping')){lineChart(box,{d,label:'Ping, '+rangeName(),fmt:(v,ax)=>v==null?'–':ax?num(v):fmtMs(v),series:[{key:'ping',name:'Ping',color:SERIES[0]}],h:90,noTable:true});box._range=range;}
+    else box.hidden=true;
   }
 }
 
@@ -576,28 +637,208 @@ function renderEvents(){
   $('#events').innerHTML=ev.length?ev.map(e=>`<li>${e.level==='ok'?ICON.up:e.level==='warning'?ICON.warn:ICON.down}<div>${esc(e.title.replace(/^\S+\s/,''))}<small>${esc(e.body)}</small></div><time datetime="${new Date(e.ts*1000).toISOString()}">${esc(fmtWhen(e.ts,8*86400))}</time></li>`).join(''):'<li class="empty" style="display:block">No alerts in the last 7 days.</li>';
 }
 
-// ---------- service history dialog ----------
-async function openHistory(id){
-  const s=state.services.find(x=>x.id===id);if(!s)return;openDlg=id;
-  $('#dlgTitle').textContent=s.name;$('#dlgSub').textContent=`${s.check.toUpperCase()} check on ${s.target} · ${fmtUp(s.uptime[range])} up over the last ${rangeName()}`;
-  const body=$('#dlgBody');body.innerHTML='<p class="empty">Loading…</p>';
-  if(!$('#svcDlg').open)$('#svcDlg').showModal();
-  let d,pd=null;try{d=await history('service',id);if(s.public)pd=await history('service',s.public.id);}catch(_){body.innerHTML='<p class="err">Could not load history.</p>';return;}
-  const span=RANGE_SPAN[range],n=range==='24h'?48:range==='7d'?56:60,b=span/n,start=Math.floor((nowS()-span)/b)*b+b;
-  const cells=[];for(let i=0;i<n;i++){const t0=start+i*b,ix=d.t.map((t,j)=>t>=t0&&t<t0+b?j:-1).filter(j=>j>=0);const ups=ix.map(j=>d.up[j]).filter(v=>v!=null),ms=ix.map(j=>d.ms[j]).filter(v=>v!=null);cells.push({t:t0,b,up:ups.length?ups.reduce((a,c)=>a+c,0)/ups.length:null,ms:ms.length?ms.reduce((a,c)=>a+c,0)/ms.length:null});}
-  const cellsOf=h=>{const out=[];for(let i=0;i<n;i++){const t0=start+i*b,ix=h.t.map((t,j)=>t>=t0&&t<t0+b?j:-1).filter(j=>j>=0);const ups=ix.map(j=>h.up[j]).filter(v=>v!=null);out.push({t:t0,b,up:ups.length?ups.reduce((a,c)=>a+c,0)/ups.length:null,ms:null});}return out;};
-  const localName=s.location||'Local';
-  body.innerHTML=`<div class="chart" id="dlgChart"></div><div style="margin-top:18px;font-size:14px;color:var(--mute)">Availability${pd?' from '+esc(localName):''}</div>${stripHTML(cells,'bigstrip')}<div class="stripax"><span>${esc(rangeName())} ago</span><span>now</span></div>
-    ${pd?`<div style="margin-top:14px;font-size:14px;color:var(--mute)">Availability of ${esc(s.public.url)}</div>${stripHTML(cellsOf(pd),'bigstrip')}<div class="stripax"><span>${esc(rangeName())} ago</span><span>now</span></div>`:''}`;
-  if(pd){
-    const ts=[...new Set([...d.t,...pd.t])].sort((a,b)=>a-b),at=(h,k)=>{const m=new Map(h.t.map((t,j)=>[t,h[k][j]]));return ts.map(t=>m.get(t)??null);};
-    const md={range:d.range,bucket:d.bucket,from:d.from,t:ts,ms:at(d,'ms'),pms:at(pd,'ms')};
-    lineChart($('#dlgChart'),{d:md,label:'Response time',fmt:(v,ax)=>v==null?'–':ax?num(v):fmtMs(v),series:[{key:'ms',name:localName,color:SERIES[0]},{key:'pms',name:'Public URL',color:SERIES[1]}],h:200});
-  }else lineChart($('#dlgChart'),{d,label:'Response time',fmt:(v,ax)=>v==null?'–':ax?num(v):fmtMs(v),series:[{key:'ms',name:'Response time',color:SERIES[0]}],h:200});
+// ---------- detail pages (services and hosts) ----------
+async function detail(type,id){
+  const k='detail|'+type+'|'+id+'|'+range,c=histCache[k];
+  if(c&&Date.now()-c.at<55000)return c.d;
+  const d=demo?DEMO.detail(type,id,range):await getJSON(`api/detail?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}&range=${range}`);
+  histCache[k]={at:Date.now(),d};return d;
 }
-$('#dlgClose').onclick=()=>$('#svcDlg').close();
-$('#svcDlg').addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
-document.addEventListener('click',e=>{const b=e.target.closest('[data-hist]');if(b)openHistory(b.dataset.hist);});
+const dlg=$('#svcDlg');
+function openDialog(){dlg.classList.add('wide');if(!dlg.open)dlg.showModal();}
+const kpi=(v,label,bad)=>`<div class="kpi ${bad?'bad':''}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`;
+const upBad=v=>v!=null&&v<99;
+function dailyHTML(days){
+  if(!days||!days.length)return '';
+  return `<div class="daily">${days.map(x=>{const k=x.up==null?'':x.up>=0.9999?'g':x.up>=0.99?'w':'c';
+    return `<i class="${k}" tabindex="0" data-day="${x.t}" data-up="${x.up??''}" data-n="${x.n||0}"></i>`;}).join('')}</div>
+    <div class="stripax"><span>${esc(new Date(days[0].t*1000).toLocaleDateString([],{month:'short',day:'numeric'}))}</span><span>today</span></div>`;
+}
+document.addEventListener('pointerover',e=>dayTip(e.target));document.addEventListener('focusin',e=>dayTip(e.target));
+document.addEventListener('pointerout',e=>{if(e.target.matches?.('.daily i'))$('#stripTip').classList.remove('on');});
+function dayTip(el){
+  if(!el.matches?.('.daily i'))return;const tip=$('#stripTip'),host=el.closest('dialog')||document.body;if(tip.parentElement!==host)host.append(tip);
+  const up=el.dataset.up;tip.innerHTML=`<div class="when">${esc(new Date(+el.dataset.day*1000).toLocaleDateString([],{weekday:'long',month:'short',day:'numeric'}))}</div><div class="row"><b>${up===''?'No checks':esc(fmtUp(+up*100))+' up'}</b></div>${up!==''?`<div class="row"><span>${esc((+el.dataset.n).toLocaleString())} checks</span></div>`:''}`;
+  tip.classList.add('on');tip.style.position='fixed';const rc=el.getBoundingClientRect();
+  tip.style.left=Math.max(4,Math.min(rc.left+rc.width/2-tip.offsetWidth/2,innerWidth-tip.offsetWidth-4))+'px';tip.style.top=(rc.top-tip.offsetHeight-8)+'px';
+}
+function incidentsHTML(list,what){
+  if(!list||!list.length)return `<p class="empty" style="font-size:14px">No outages in the last 30 days.</p>`;
+  return `<ul class="inc">${list.map(x=>`<li>${x.end?ICON.warn:ICON.down}<div>${x.end?`${esc(what)} was down for ${esc(fmtDur(x.dur))}`:`<b>Down right now</b>, for ${esc(fmtDur(x.dur))}`}<small>${esc(x.checks)} failed checks in a row</small></div><time>${esc(fmtWhen(x.start,8*86400))}</time></li>`).join('')}</ul>`;
+}
+function eventsHTML(ev){
+  if(!ev||!ev.length)return `<p class="empty" style="font-size:14px">No alerts in the last 30 days.</p>`;
+  return `<ul class="inc">${ev.map(e=>`<li>${e.level==='ok'?ICON.up:e.level==='warning'?ICON.warn:ICON.down}<div>${esc(e.title.replace(/^\S+\s/,''))}<small>${esc(e.body)}</small></div><time>${esc(fmtWhen(e.ts,8*86400))}</time></li>`).join('')}</ul>`;
+}
+// click a column header to sort; rows carry their values in data-v (one per cell, | separated)
+document.addEventListener('click',e=>{
+  const th=e.target.closest('.dtbl th[data-sort]');if(!th)return;
+  const tb=th.closest('table').tBodies[0],col=+th.dataset.sort,dir=th.getAttribute('aria-sort')==='descending'?1:-1;
+  for(const o of th.parentElement.children)o.removeAttribute('aria-sort');th.setAttribute('aria-sort',dir<0?'descending':'ascending');
+  const val=tr=>{const v=(tr.dataset.v||'').split('|')[col];return v===''||v==null?null:isNaN(+v)?v.toLowerCase():+v;};
+  const rows=[...tb.rows].filter(r=>r.dataset.v);for(const r of tb.querySelectorAll('tr.exp,tr.grp'))r.remove();
+  rows.sort((a,b)=>{const x=val(a),y=val(b);if(x==null)return 1;if(y==null)return -1;return (x<y?-1:x>y?1:0)*dir;});
+  for(const r of rows)tb.append(r);
+});
+const th=(cols)=>`<thead><tr>${cols.map(([t,n,sortable],i)=>`<th${sortable===false?'':` data-sort="${i}"`}${n?' class="n"':''}>${esc(t)}</th>`).join('')}</tr></thead>`;
+
+async function openService(id){
+  const s=full.services.find(x=>x.id===id);if(!s)return;openDlg={kind:'service',id};
+  const st=s.stale?pill('unk','No data'):s.up===false?pill('down','Down'):s.up===true?pill('up','Up'):pill('unk','Waiting');
+  $('#dlgTitle').innerHTML=esc(s.name)+' '+st;
+  const C=s.container,I=s.info||{};
+  $('#dlgSub').innerHTML=[`${esc(s.check.toUpperCase())} · ${safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.target)}</a>`:esc(s.target)}`,
+    s.host_name?`on <a href="#" data-host="${esc(s.host||C?.host||'')}">${esc(s.host_name)}</a>`:'',s.location?'checked from '+esc(s.location):'',
+    s.since?`${s.up?'up':'down'} for ${esc(fmtDur(nowS()-s.since))}`:''].filter(Boolean).join(' · ');
+  const body=$('#dlgBody');body.innerHTML='<p class="empty">Loading…</p>';openDialog();
+  let h,pd=null,D={};
+  try{[h,D]=await Promise.all([history('service',id),detail('service',id).catch(()=>({}))]);if(s.public)pd=await history('service',s.public.id);}
+  catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
+  if(openDlg?.id!==id)return;
+  const U=D.uptime||s.uptime||{},M=D.ms||{};
+  const cd=[I.cert_days,s.public?.info?.cert_days].filter(v=>v!=null).sort((a,b)=>a-b)[0];
+  body.innerHTML=`<div class="kpis">
+      ${kpi(fmtUp(U['24h']),'uptime, 24 hours',upBad(U['24h']))}${kpi(fmtUp(U['7d']),'uptime, 7 days',upBad(U['7d']))}${kpi(fmtUp(U['30d']),'uptime, 30 days',upBad(U['30d']))}
+      ${kpi(fmtMs(M.avg),'average response, '+rangeName())}${kpi(fmtMs(M.p95),'95% answer within')}${kpi(fmtMs(M.max),'slowest answer')}
+      ${D.players?kpi(String(D.players.peak),'most players, '+rangeName()):''}
+      ${cd!=null?kpi(cd<0?'Expired':Math.floor(cd)+' days','until the certificate expires',cd<14):''}
+    </div>
+    ${M.n?`<div class="chips"><span class="chip">fastest ${esc(fmtMs(M.min))}</span><span class="chip">median ${esc(fmtMs(M.p50))}</span><span class="chip">99% within ${esc(fmtMs(M.p99))}</span><span class="chip">${esc(M.n.toLocaleString())} successful checks</span></div>`:''}
+    ${C?`<div class="dsec"><h3>Docker container <small>${C.auto?'linked by its published port':'picked in the editor'}</small></h3>
+      <div class="kpis" style="margin-top:0">${kpi(C.name,C.image||'container')}${kpi(C.state==='missing'?'Not found':C.health==='unhealthy'?'Unhealthy':C.state,C.status||'state',C.state!=='running'||C.health==='unhealthy')}${C.cpu_pct!=null?kpi(fmtPct(C.cpu_pct,1),'CPU'):''}${C.mem?kpi(fmtBytes(C.mem),'memory'):''}${kpi(String(C.restarts??0),'restarts',C.restarts>3)}</div></div>`:''}
+    <div class="dsec"><div class="chart" id="dRt"></div></div>
+    ${(h.players||[]).some(v=>v!=null)?`<div class="dsec"><div class="chart" id="dPl"></div></div>`:''}
+    <div class="dsec"><h3>Availability, ${esc(rangeName())}${pd?' <small>from '+esc(s.location||'the server')+'</small>':''}</h3><div id="dStrip"></div></div>
+    ${pd?`<div class="dsec"><h3>Availability of the public URL <small>${esc(s.public.url)}</small></h3><div id="dStrip2"></div></div>`:''}
+    <div class="dsec"><h3>Last 30 days <small>one bar per day</small></h3>${dailyHTML(D.daily)}</div>
+    <div class="grid2"><div class="dsec"><h3>Outages</h3>${incidentsHTML(D.incidents,s.name)}</div><div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div></div>`;
+  const span=RANGE_SPAN[range],n=range==='24h'?48:range==='7d'?56:60,b=span/n,start=Math.floor((nowS()-span)/b)*b+b;
+  const cellsOf=x=>{const out=[];for(let i=0;i<n;i++){const t0=start+i*b,ix=x.t.map((t,j)=>t>=t0&&t<t0+b?j:-1).filter(j=>j>=0);const ups=ix.map(j=>x.up[j]).filter(v=>v!=null),ms=ix.map(j=>x.ms[j]).filter(v=>v!=null);out.push({t:t0,b,up:ups.length?ups.reduce((a,c)=>a+c,0)/ups.length:null,ms:ms.length?ms.reduce((a,c)=>a+c,0)/ms.length:null});}return out;};
+  const ax=`<div class="stripax"><span>${esc(rangeName())} ago</span><span>now</span></div>`;
+  $('#dStrip').innerHTML=stripHTML(cellsOf(h),'bigstrip')+ax;
+  if(pd)$('#dStrip2').innerHTML=stripHTML(cellsOf(pd),'bigstrip')+ax;
+  const msFmt=(v,a)=>v==null?'–':a?num(v):fmtMs(v);
+  if(pd){
+    const ts=[...new Set([...h.t,...pd.t])].sort((a,b)=>a-b),at=(x,k)=>{const m=new Map(x.t.map((t,j)=>[t,x[k][j]]));return ts.map(t=>m.get(t)??null);};
+    lineChart($('#dRt'),{d:{range:h.range,bucket:h.bucket,t:ts,ms:at(h,'ms'),pms:at(pd,'ms')},label:'Response time',fmt:msFmt,series:[{key:'ms',name:s.location||'Local',color:SERIES[0]},{key:'pms',name:'Public URL',color:SERIES[1]}],h:220});
+  }else lineChart($('#dRt'),{d:h,label:'Response time',fmt:msFmt,series:[{key:'ms',name:'Average',color:SERIES[0]},...((h.ms_max||[]).some(v=>v!=null)&&h.bucket>60?[{key:'ms_max',name:'Slowest',color:SERIES[1]}]:[])],h:220});
+  if($('#dPl'))lineChart($('#dPl'),{d:h,label:'Players online',fmt:(v,a)=>v==null?'–':a?num(v):Math.round(v)+' players',series:[{key:'players',name:'Average',color:SERIES[2]},{key:'players_max',name:'Peak',color:SERIES[0]}],h:180});
+}
+
+async function openHost(id){
+  const h=full.hosts.find(x=>x.id===id);if(!h)return;openDlg={kind:'host',id};
+  const d=h.data||{},st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
+  $('#dlgTitle').innerHTML=esc(h.name)+' '+st;
+  $('#dlgSub').innerHTML=[PROFILE_TXT(d)||h.kind,d.os,d.kernel?'kernel '+d.kernel:'',d.cpu_model?(d.cores?d.cores+' × ':'')+d.cpu_model:d.cores?d.cores+' cores':'',d.arch,d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.location?'checked from '+h.location:''].filter(Boolean).map(esc).join(' · ')+(safeUrl(h.link)?` · <a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener">web UI</a>`:'');
+  const body=$('#dlgBody');body.innerHTML='<p class="empty">Loading…</p>';openDialog();
+  let H,D={};
+  try{[H,D]=await Promise.all([history('host',id),detail('host',id).catch(()=>({}))]);}catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
+  if(openDlg?.id!==id)return;
+  const U=D.uptime||{},S=D.summary||{},rich=['agent','exporter','local'].includes(h.kind),live=h.online!==false&&!h.stale;
+  const has=k=>(H[k]||[]).some(v=>v!=null);
+  const cpu=d.cpu||{},net=d.net||{},io=d.io||{};
+  // live: cores, memory, traffic
+  const cores=(cpu.cores||[]);
+  const memFree=d.mem_total?Math.max(0,d.mem_total-d.mem_used-(d.mem_cache||0)):0;
+  const liveHTML=rich&&live?`<div class="dsec"><h3>Right now</h3><div class="live">
+    <div class="kpi"><b>${esc(fmtPct(d.cpu_pct,1))}</b><span>CPU${cpu.iowait!=null?` · ${esc(fmtPct(cpu.iowait,1))} waiting on disk`:''}${cpu.steal?` · ${esc(fmtPct(cpu.steal,1))} stolen`:''}</span>
+      ${cores.length>1?`<div class="cores" aria-label="CPU per core">${cores.map((v,i)=>`<span title="Core ${i}: ${esc(fmtPct(v))}"><i style="height:${Math.max(2,v||0)}%;background:${(v||0)>=90?'var(--crit)':'var(--s1)'}"></i></span>`).join('')}</div>`:''}</div>
+    <div class="kpi"><b>${esc(fmtBytes(d.mem_used))}</b><span>memory used of ${esc(fmtBytes(d.mem_total))}</span>
+      ${d.mem_total?`<div class="memstack"><i style="width:${100*d.mem_used/d.mem_total}%;background:var(--s2)"></i><i style="width:${100*(d.mem_cache||0)/d.mem_total}%;background:var(--dusk)"></i></div>
+      <div class="legend2"><span><i style="background:var(--s2)"></i>used</span>${d.mem_cache?`<span><i style="background:var(--dusk)"></i>cache ${esc(fmtBytes(d.mem_cache))}</span>`:''}<span>free ${esc(fmtBytes(memFree))}</span>${d.swap_total?`<span>swap ${esc(fmtBytes(d.swap_used))} of ${esc(fmtBytes(d.swap_total))}</span>`:''}</div>`:''}</div>
+    ${net.rx!=null?`<div class="kpi"><b>↓ ${esc(fmtRate(net.rx))}</b><span>received · <b style="display:inline;font:inherit;color:var(--ink)">↑ ${esc(fmtRate(net.tx))}</b> sent</span>${(net.nics||[]).length>1?`<div class="legend2">${net.nics.map(n=>`<span>${esc(n.name)} ↓${esc(fmtRate(n.rx))} ↑${esc(fmtRate(n.tx))}</span>`).join('')}</div>`:''}</div>`:''}
+    ${io.read!=null?`<div class="kpi"><b>${esc(fmtIO(io.read))}</b><span>read · <b style="display:inline;font:inherit;color:var(--ink)">${esc(fmtIO(io.write))}</b> written</span>${(io.disks||[]).filter(x=>x.read||x.write||x.busy).length?`<div class="legend2">${io.disks.filter(x=>x.read||x.write||x.busy).map(x=>`<span>${esc(x.name)} ${esc(fmtPct(x.busy))} busy</span>`).join('')}</div>`:''}</div>`:''}
+    ${d.load1!=null?`<div class="kpi"><b>${d.load1.toFixed(2)}</b><span>load · ${d.load5!=null?d.load5.toFixed(2)+' (5 min) · '+d.load15.toFixed(2)+' (15 min)':''}${d.cores?' on '+d.cores+' cores':''}</span></div>`:''}
+    ${d.temp_c!=null?`<div class="kpi ${d.temp_c>=h.temp_warn?'bad':''}"><b>${Math.round(d.temp_c)} °C</b><span>CPU temperature (alert at ${h.temp_warn} °C)</span></div>`:''}
+    ${h.watts!=null?`<div class="kpi"><b>${Math.round(h.watts)} W</b><span>at the plug${S.kwh_month!=null?` · about ${S.kwh_month} kWh a month`:''}</span></div>`:''}
+  </div></div>`:'';
+  // disks with growth
+  const G=D.disks||{};
+  const disksHTML=(d.disks||[]).length?`<div class="dsec"><h3>Disks and storage <small>growth is measured over the last 7 days</small></h3><div class="dtbl"><table>${th([['Mount'],['Used',1],['Size',1],['Full',1],['Change per day',1],['Full in',1]])}<tbody>${
+    d.disks.map(x=>{const g=G[x.mount]||{};const fd=g.full_days;return `<tr data-v="${esc([x.mount,x.used,x.total,x.pct,g.per_day??'',fd??''].join('|'))}"><td>${esc(x.mount)}${x.alloc?' <small>allocated to VMs, not data written</small>':''}</td><td class="n">${esc(fmtBytes(x.used))}</td><td class="n">${esc(fmtBytes(x.total))}</td><td class="n">${mini(x.pct,x.alloc?101:h.disk_warn)}${esc(fmtPct(x.pct))}</td><td class="n">${g.per_day==null?'<small>measuring</small>':(g.per_day>=0?'+':'−')+esc(fmtBytes(Math.abs(g.per_day)))}</td><td class="n">${fd==null?'<small>'+(g.per_day!=null&&g.per_day<=1e6?'not growing':'–')+'</small>':`<span style="color:${fd<30?'var(--rose)':fd<90?'var(--warn)':'inherit'}">${fd<1?'under a day':fd<60?Math.round(fd)+' days':Math.round(fd/30)+' months'}</span>`}</td></tr>`;}).join('')}</tbody></table></div></div>`:'';
+  // drives and health
+  const hl=d.health||[],dr=d.drives||[];
+  const healthHTML=hl.length||dr.length?`<div class="dsec"><h3>Health <small>${hl.filter(x=>!x.ok).length?hl.filter(x=>!x.ok).length+' problem'+(hl.filter(x=>!x.ok).length>1?'s':''):'all OK'}</small></h3><div class="grid2" style="gap:12px 28px">
+    ${hl.length?`<div class="dtbl"><table>${th([['Check',0,false],['State',0,false]])}<tbody>${hl.map(x=>`<tr><td>${x.ok?ICON.up:ICON.down} ${esc(x.name)}</td><td>${esc(x.detail||'')}</td></tr>`).join('')}</tbody></table></div>`:''}
+    ${dr.length?`<div class="dtbl"><table>${th([['Drive'],['Temp',1],['Powered on',1]])}<tbody>${dr.map(x=>`<tr data-v="${esc([x.dev,x.temp_c??'',x.hours??''].join('|'))}"><td>${x.ok===false?ICON.down:x.temp_c>=(h.drive_temp_warn||55)?ICON.warn:ICON.up} ${esc((x.dev||'').replace('/dev/',''))} <small>${esc(x.model||'')}</small></td><td class="n">${x.temp_c!=null?Math.round(x.temp_c)+' °C':'–'}</td><td class="n">${x.hours!=null?(x.hours/24/365>=1?(x.hours/24/365).toFixed(1)+' years':Math.round(x.hours/24)+' days'):'–'}</td></tr>`).join('')}</tbody></table></div>`:''}
+  </div></div>`:'';
+  // Proxmox guests
+  const g=d.guests||[];
+  const guestsHTML=g.length?`<div class="dsec"><h3>VMs and containers <small>${g.filter(x=>x.status==='running').length} of ${g.length} running · click a row for its charts</small></h3><div class="dtbl"><table>${th([['ID',1],['Name'],['Type'],['CPU',1],['Memory',1],['Disk',1],['Network',1],['Up for',1]])}<tbody>${
+    [...g].sort((a,b)=>(b.status==='running')-(a.status==='running')||a.id-b.id).map(x=>{const on=x.status==='running',mp=x.maxmem?100*x.mem/x.maxmem:null,dp=x.maxdisk&&x.disk?100*x.disk/x.maxdisk:null;
+      return `<tr class="click ${on?'':'off'}" data-guest="${esc(x.id)}" data-v="${esc([x.id,x.name||'',x.type,on?x.cpu_pct:'',on?x.mem:'',x.disk||'',on?(x.net_in||0)+(x.net_out||0):'',on?x.uptime_s:''].join('|'))}"><td class="n">${on?ICON.up:ICON.unk} ${esc(x.id)}</td><td>${esc(x.name||'')}${x.tags?` <small>${esc(x.tags.replace(/;/g,', '))}</small>`:''}</td><td>${x.type==='ct'?'LXC':'VM'}${x.cpus?` <small>${esc(x.cpus)} cores</small>`:''}</td>
+        <td class="n">${on?mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1)):esc(x.status)}</td><td class="n">${on&&x.maxmem?mini(mp,95)+esc(fmtBytes(x.mem))+' <small>of '+esc(fmtBytes(x.maxmem))+'</small>':''}</td>
+        <td class="n">${dp!=null?esc(fmtPct(dp))+' <small>of '+esc(fmtBytes(x.maxdisk))+'</small>':x.maxdisk?'<small>'+esc(fmtBytes(x.maxdisk))+'</small>':''}</td><td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n">${on&&x.uptime_s?esc(fmtDur(x.uptime_s)):''}</td></tr>`;}).join('')}</tbody></table></div></div>`:'';
+  // Docker
+  const c=d.containers||[];
+  let dockHTML='';
+  if(c.length){
+    const groups={};for(const x of c)(groups[x.project||'']??=[]).push(x);
+    const linked=new Map(full.services.filter(sv=>sv.container&&sv.container.host===h.id).map(sv=>[sv.container.name,sv]));
+    const row=x=>{const on=x.state==='running',mp=x.mem&&x.mem_limit?100*x.mem/x.mem_limit:null,sv=linked.get(x.name);
+      return `<tr class="${on?'':'off'}" data-v="${esc([x.name,x.project||'',x.state,on?x.cpu_pct??'':'',on?x.mem??'':'',on?(x.net_in||0)+(x.net_out||0):'',x.restarts??''].join('|'))}"><td>${ICON[cState(x)]} ${esc(x.name)}${sv?` <a href="#" data-hist="${esc(sv.id)}" class="chip" style="text-decoration:none">${esc(sv.name)}</a>`:''}<br><small>${esc(x.image)}</small></td>
+        <td>${esc(x.health&&on?x.health:x.status||x.state)}${x.ports?.length?`<br><small>port${x.ports.length>1?'s':''} ${esc(x.ports.join(', '))}</small>`:''}</td>
+        <td class="n">${on&&x.cpu_pct!=null?mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1)):''}</td><td class="n">${on&&x.mem?esc(fmtBytes(x.mem)):''}${mp!=null&&mp<99?' <small>'+esc(fmtPct(mp))+' of limit</small>':''}</td>
+        <td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n" style="${x.restarts>3?'color:var(--rose)':''}">${esc(x.restarts??'')}</td></tr>`;};
+    const names=Object.keys(groups).sort((a,b)=>(a==='')-(b==='')||a.localeCompare(b));
+    dockHTML=`<div class="dsec"><h3>Docker containers <small>${c.filter(x=>x.state==='running').length} of ${c.length} running${c.filter(x=>x.health==='unhealthy').length?' · '+c.filter(x=>x.health==='unhealthy').length+' unhealthy':''}</small></h3><div class="dtbl"><table>${th([['Container'],['State'],['CPU',1],['Memory',1],['Network',1],['Restarts',1]])}<tbody>${
+      names.map(n=>(names.length>1?`<tr class="grp"><td colspan="6">${esc(n?n+' (compose)':'Other containers')}</td></tr>`:'')+groups[n].map(row).join('')).join('')}</tbody></table></div></div>`;
+  }else if(d.docker_error)dockHTML=`<div class="dsec"><h3>Docker containers</h3><p class="note">${esc(d.docker_error)}</p></div>`;
+  // processes
+  const top=d.top||[];
+  const procHTML=top.length?`<div class="dsec"><h3>Busiest programs <small>threads of one program are added up</small></h3><div class="grid2" style="gap:12px 28px">
+    <div class="dtbl"><table>${th([['By CPU',0,false],['CPU',1,false],['Memory',1,false]])}<tbody>${[...top].filter(x=>x.cpu>0).sort((a,b)=>b.cpu-a.cpu).slice(0,6).map(x=>`<tr><td>${esc(x.name)}${x.n>1?` <small>× ${x.n}</small>`:''}</td><td class="n">${mini(x.cpu/(d.cores||1))}${esc(fmtPct(x.cpu,1))}</td><td class="n">${esc(fmtBytes(x.mem))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty">Nothing busy right now.</td></tr>'}</tbody></table></div>
+    <div class="dtbl"><table>${th([['By memory',0,false],['Memory',1,false],['CPU',1,false]])}<tbody>${[...top].sort((a,b)=>b.mem-a.mem).slice(0,6).map(x=>`<tr><td>${esc(x.name)}${x.n>1?` <small>× ${x.n}</small>`:''}</td><td class="n">${mini(d.mem_total?100*x.mem/d.mem_total:0)}${esc(fmtBytes(x.mem))}</td><td class="n">${esc(fmtPct(x.cpu,1))}</td></tr>`).join('')}</tbody></table></div>
+  </div></div>`:'';
+  const services=full.services.filter(sv=>sv.host===h.id||sv.container?.host===h.id);
+  const svcHTML=services.length?`<div class="dsec"><h3>Services on this host</h3><div class="chips">${services.map(sv=>`<a href="#" class="chip ${isDown(sv)?'bad':'good'}" style="text-decoration:none;font-size:13px;padding:3px 10px" data-hist="${esc(sv.id)}">${sv.up===false?ICON.down.replace('aria-hidden','style="width:12px;height:12px" aria-hidden'):ICON.up.replace('aria-hidden','style="width:12px;height:12px" aria-hidden')} ${esc(sv.name)}</a>`).join('')}</div></div>`:'';
+  body.innerHTML=`<div class="kpis">
+      ${kpi(fmtUp(U['24h']),'online, 24 hours',upBad(U['24h']))}${kpi(fmtUp(U['30d']),'online, 30 days',upBad(U['30d']))}
+      ${S.cpu_avg!=null?kpi(fmtPct(S.cpu_avg,1),'average CPU, '+rangeName()):''}${S.cpu_max!=null?kpi(fmtPct(S.cpu_max),'CPU peak'):''}
+      ${S.mem_avg!=null?kpi(fmtPct(S.mem_avg,1),'average memory'):''}${S.temp_max!=null?kpi(Math.round(S.temp_max)+' °C','hottest',S.temp_max>=h.temp_warn):''}
+      ${S.rx_max!=null?kpi('↓ '+fmtRate(S.rx_max),'busiest download'):''}${S.watts_avg!=null?kpi(Math.round(S.watts_avg)+' W','average power'):''}
+    </div>
+    ${liveHTML}${svcHTML}
+    <div class="dsec"><h3>History <small>${esc(rangeName())} · hover or use arrow keys for exact values</small></h3><div class="grid2" id="dCharts"></div></div>
+    ${disksHTML}${guestsHTML}${dockHTML}${procHTML}${healthHTML}
+    <div class="dsec"><h3>Last 30 days <small>share of checks it answered, one bar per day</small></h3>${dailyHTML(D.daily)}</div>
+    <div class="grid2"><div class="dsec"><h3>Outages</h3>${incidentsHTML(D.incidents,h.name)}</div><div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div></div>`;
+  const pctF=(v,a)=>v==null?'–':a?v+'%':v.toFixed(1)+'%',rateF=(v,a)=>v==null?'–':fmtRate(v).replace(/\.0 /,' '),ioF=(v,a)=>v==null?'–':fmtIO(v).replace(/\.0 /,' ');
+  const charts=[
+    rich&&has('cpu')&&{label:'CPU',yMax:100,fmt:pctF,series:[{key:'cpu',name:'Average',color:SERIES[0]},...(H.bucket>60&&has('cpu_max')?[{key:'cpu_max',name:'Peak',color:SERIES[1]}]:[]),...(has('iowait')?[{key:'iowait',name:'Waiting on disk',color:SERIES[2]}]:[])]},
+    rich&&has('mem')&&{label:'Memory',yMax:100,fmt:pctF,series:[{key:'mem',name:'Memory',color:SERIES[1]},...(has('swap')?[{key:'swap',name:'Swap',color:SERIES[0]}]:[])]},
+    has('rx')&&{label:'Network',fmt:rateF,series:[{key:'rx',name:'Received',color:SERIES[0]},{key:'tx',name:'Sent',color:SERIES[1]}]},
+    has('rd')&&{label:'Disk activity',fmt:ioF,series:[{key:'rd',name:'Read',color:SERIES[2]},{key:'wr',name:'Written',color:SERIES[1]}]},
+    has('disk')&&{label:'Fullest disk',yMax:100,fmt:pctF,series:[{key:'disk',name:'Fullest disk',color:SERIES[2]}]},
+    has('load')&&{label:'Load'+(d.cores?` (${d.cores} cores)`:''),fmt:(v,a)=>v==null?'–':a?num(v):v.toFixed(2),series:[{key:'load',name:'Load',color:SERIES[0]}]},
+    has('temp')&&{label:'CPU temperature',fmt:(v,a)=>v==null?'–':a?num(v)+'°':v.toFixed(1)+' °C',series:[{key:'temp',name:'Temperature',color:SERIES[1]}]},
+    has('watts')&&{label:'Power at the plug',fmt:(v,a)=>v==null?'–':a?num(v):v.toFixed(1)+' W',series:[{key:'watts',name:'Power',color:SERIES[2]}]},
+    has('ping')&&{label:'Ping',fmt:(v,a)=>v==null?'–':a?num(v):fmtMs(v),series:[{key:'ping',name:'Ping',color:SERIES[0]}]},
+  ].filter(Boolean);
+  const box=$('#dCharts');
+  if(!charts.length)box.innerHTML='<p class="empty">No history yet.</p>';
+  for(const c of charts){const el=document.createElement('div');el.className='chart';box.append(el);lineChart(el,{d:H,h:170,...c});}
+}
+// a VM or container row opens its own charts underneath
+document.addEventListener('click',async e=>{
+  const tr=e.target.closest('tr[data-guest]');if(!tr||e.target.closest('a,button'))return;
+  const next=tr.nextElementSibling;if(next&&next.classList.contains('exp')){next.remove();return;}
+  const hid=openDlg?.id,gid=tr.dataset.guest,ex=document.createElement('tr');ex.className='exp';ex.innerHTML=`<td colspan="8"><div class="grid2"><div class="chart"></div><div class="chart"></div></div></td>`;tr.after(ex);
+  let d;try{d=await history('guest',hid+'|'+gid);}catch(_){ex.firstElementChild.innerHTML='<p class="err">Could not load its history.</p>';return;}
+  const [a,b]=ex.querySelectorAll('.chart');
+  if(!(d.t||[]).length){ex.firstElementChild.innerHTML='<p class="empty" style="font-size:14px">No history for it yet. It builds up while it runs.</p>';return;}
+  lineChart(a,{d,label:'CPU',fmt:(v,ax)=>v==null?'–':ax?num(v)+'%':v.toFixed(1)+'%',series:[{key:'cpu',name:'CPU',color:SERIES[0]}],h:130,noTable:true});
+  const g=(full.hosts.find(x=>x.id===hid)?.data?.guests||[]).find(x=>String(x.id)===gid);
+  if((d.netin||[]).some(v=>v!=null))lineChart(b,{d,label:'Network',fmt:(v,ax)=>v==null?'–':fmtRate(v),series:[{key:'netin',name:'In',color:SERIES[0]},{key:'netout',name:'Out',color:SERIES[1]}],h:130,noTable:true});
+  else lineChart(b,{d,label:'Memory',fmt:(v,ax)=>v==null?'–':fmtBytes(v),yMax:g?.maxmem||undefined,series:[{key:'mem',name:'Memory',color:SERIES[1]}],h:130,noTable:true});
+});
+$('#dlgClose').onclick=()=>dlg.close();
+dlg.addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-hist]');if(b){e.preventDefault();openService(b.dataset.hist);return;}
+  const hb=e.target.closest('[data-host]');if(hb&&hb.dataset.host){e.preventDefault();openHost(hb.dataset.host);}
+});
+const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg)openService(openDlg.id);};
 
 // ---------- needs attention: everything that's wrong, in one list at the top ----------
 function renderAttn(){
@@ -727,6 +968,7 @@ function showForm(kind,key){
     <label>Public URL<input name="public_url" value="${esc(v.public_url)}" placeholder="https://jellyfin.example.com" inputmode="url" autocomplete="off">
       <span class="hint">Optional. Also checked from ${esc(mg.sites[0].label)}, over the internet, and shown on the same tile. Works with Cloudflare tunnels: when the tunnel is down, this shows as down.</span></label>
     <label>Runs on host<select name="host"></select><span class="hint">Optional. Groups it under that host's name.</span></label>
+    <label data-con hidden>Docker container<select name="container"></select><span class="hint">"Automatic" picks the container that publishes the service's port. Shows its state, CPU and memory on the tile.</span></label>
     <label>Group<input name="group" list="mgGroups" maxlength="40" value="${esc(v.group)}" placeholder="Media" autocomplete="off"><datalist id="mgGroups">${groups.map(g=>`<option value="${esc(g)}">`).join('')}</datalist></label>
     <label class="chk"><input type="checkbox" name="alert"${v.alert!==false?' checked':''}>Send an alert when it goes down</label>
     <details data-for="http"${v.keyword||v.expect||v.link?' open':''}><summary>More options</summary><div>
@@ -759,13 +1001,18 @@ function showForm(kind,key){
       <span class="acts" style="margin:0"><button type="button" data-mg-back>Cancel</button><button class="pri" type="submit">${r?'Save':'Add '+noun}</button></span>
     </div></form>`;
   const f=$('#mgBody form');
+  const fillCons=()=>{const lab=f.querySelector('[data-con]');if(!lab)return;
+    const site=f.site.value,hid=f.host.value,gid=hid?(site?site+'.'+hid:hid):'';
+    const cons=(full.hosts.find(x=>x.id===gid)?.data?.containers||[]).map(c=>c.name).sort();
+    if(v.container&&!cons.includes(v.container))cons.unshift(v.container);
+    lab.hidden=!cons.length;f.container.innerHTML=opt('','Automatic, by port',v.container||'')+cons.map(n=>opt(n,n,v.container||'')).join('');};
   const fillHosts=()=>{if(!f.host)return;const hs=mg.site_hosts[f.site.value]||[];
-    f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';};
+    f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';fillCons();};
   const sync=()=>{const t=kind==='services'?f.check.value:f.type.value;
     for(const el of f.querySelectorAll('[data-for]'))el.hidden=!el.dataset.for.split(' ').includes(t);
     if(kind==='services')f.port.placeholder=t==='minecraft'?'25565':'22';
     if(kind==='hosts')f.address.placeholder=t==='ping'?'192.168.1.1':'192.168.1.50';};
-  f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='check'||e.target.name==='type')sync();});
+  f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='host'){v.container='';fillCons();}if(e.target.name==='check'||e.target.name==='type')sync();});
   fillHosts();sync();f.name.focus();
   f.addEventListener('submit',async e=>{
     e.preventDefault();
@@ -967,7 +1214,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-edit]');if
 function setRange(r){range=r;try{localStorage.setItem('homelab-dash-range',r);}catch(_){}
   for(const b of document.querySelectorAll('.rng button'))b.setAttribute('aria-pressed',b.dataset.r===r);
   for(const s of document.querySelectorAll('svg.plot'))s.classList.add('busy');
-  render();if(openDlg)openHistory(openDlg);}
+  render();reopen();}
 for(const g of document.querySelectorAll('.rng'))g.addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(b)setRange(b.dataset.r);});
 for(const b of document.querySelectorAll('.rng button'))b.setAttribute('aria-pressed',b.dataset.r===range);
 
@@ -999,18 +1246,34 @@ const DEMO=(()=>{
   const downNow={vaultwarden:now-14*60},outages={jellyfin:[[now-31*H,now-30.4*H]],truenas:[[now-5.2*86400,now-5.1*86400]],ha:[[now-12*86400,now-11.9*86400]]};
   const isUp=(id,t)=>!(downNow[id]&&t>=downNow[id])&&!(outages[id]||[]).some(([a,b])=>t>=a&&t<b);
   const svcHist=(id,rng)=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const base=services.find(s=>s[0]===id)[6];const o={range:rng,bucket:b,t:[],up:[],ms:[]};
-    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const u=isUp(id,t)?1:0;const hour=new Date(t*1000).getHours();o.t.push(t);o.up.push(u);o.ms.push(u?+(base*(1+0.25*Math.sin(t/9000)+(hour>18&&hour<23?0.4:0)+rnd()*0.3)).toFixed(1):null);}return o;};
-  const hostHist=(id,rng)=>{const h=hosts.find(x=>x[0]===id);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],disk:[],temp:[],watts:[],online:[],ping:[]};
+    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const u=isUp(id,t)?1:0;const hour=new Date(t*1000).getHours();o.t.push(t);o.up.push(u);const ms=u?+(base*(1+0.25*Math.sin(t/9000)+(hour>18&&hour<23?0.4:0)+rnd()*0.3)).toFixed(1):null;o.ms.push(ms);(o.ms_max??=[]).push(ms==null?null:+(ms*(1.4+rnd()*1.2)).toFixed(1));}return o;};
+  const hostHist=(id,rng)=>{const h=hosts.find(x=>x[0]===id);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],disk:[],temp:[],watts:[],online:[],ping:[],rx:[],tx:[],rd:[],wr:[],load:[],iowait:[],swap:[],cpu_max:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const age=(now-t)/86400,day=Math.sin((t/86400)*2*Math.PI-1.4);const m=h[3];o.t.push(t);o.online.push(1);
-      if(h[2]==='ping'){['cpu','mem','disk','temp','watts'].forEach(k=>o[k].push(null));o.ping.push(+(0.4+rnd()*0.5).toFixed(2));continue;}
+      if(h[2]==='ping'){['cpu','mem','disk','temp','watts','rx','tx','rd','wr','load','iowait','swap','cpu_max'].forEach(k=>o[k].push(null));o.ping.push(+(0.4+rnd()*0.5).toFixed(2));continue;}
+      const evening=Math.max(0,Math.sin((new Date(t*1000).getHours()-14)/10*Math.PI)),NB={pve1:4e6,nas:9e6,pi:2e5,ha:4e5}[id];
+      o.rx.push(Math.round(NB*(0.3+2.2*evening+rnd()*0.8)));o.tx.push(Math.round(NB*(0.1+0.5*evening+rnd()*0.3)));
+      o.rd.push(Math.round(NB*0.8*(0.2+evening+rnd())));o.wr.push(Math.round(NB*0.5*(0.4+rnd())));o.iowait.push(+(rnd()*2).toFixed(1));o.swap.push(id==='nas'?+(4+rnd()).toFixed(1):null);
       const cpu=Math.max(1,m.cpu*(1+0.6*day)+rnd()*8+(id==='pve1'&&new Date(t*1000).getHours()===3?45:0));
-      o.cpu.push(+cpu.toFixed(1));o.mem.push(+(m.mem+3*Math.sin(t/20000)+rnd()*2).toFixed(1));
+      o.cpu.push(+cpu.toFixed(1));o.cpu_max.push(+Math.min(100,cpu*(1.6+rnd())).toFixed(1));o.load.push(+(cpu/100*{pve1:12,nas:4,pi:4,ha:4}[id]*(0.8+rnd()*0.4)).toFixed(2));o.mem.push(+(m.mem+3*Math.sin(t/20000)+rnd()*2).toFixed(1));
       o.disk.push(+(m.disk-(id==='nas'?age*0.45:age*0.05)).toFixed(1));o.temp.push(+(m.temp+cpu*0.18+rnd()*1.5).toFixed(1));
       o.watts.push(h[4]==null?null:+(h[4]*(0.85+cpu/250)+rnd()*3).toFixed(1));o.ping.push(null);}return o;};
   const upsHist=rng=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],load:[],watts:[],charge:[],onbatt:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const w=196+22*Math.sin((t/86400)*2*Math.PI-1.4)+rnd()*10;o.t.push(t);o.watts.push(+w.toFixed(0));o.load.push(+(w/9).toFixed(1));o.charge.push(100);o.onbatt.push(0);}return o;};
   const mem={};const cached=(k,f)=>mem[k]??=f();
   const G=(id,name,type,status,cpu,mem,max)=>({id,name,type,status,cpu_pct:cpu,mem:mem*1e9,maxmem:max*1e9});
+  const TOP=(list)=>list.map(([name,cpu,mem,n])=>({name,cpu,mem:mem*1e6,n:n||1}));
+  const CON=(name,project,image,state,cpu,mem,extra)=>({id:name.slice(0,12),name,project,image,state,status:state==='running'?'Up '+(extra?.up||'3 days')+(extra?.health?` (${extra.health})`:''):'Exited (0) 2 days ago',health:extra?.health||'',cpu_pct:state==='running'?cpu:null,mem:state==='running'?mem*1e6:null,mem_limit:16e9,restarts:extra?.restarts||0,ports:extra?.ports,net_in:state==='running'?Math.round(rnd()*4e5):null,net_out:state==='running'?Math.round(rnd()*2e5):null,exit_code:0});
+  const COMMON={pve1:{os:'Debian GNU/Linux 12 (bookworm)',kernel:'6.8.12-4-pve',cpu_model:'AMD Ryzen 9 7900',arch:'x86_64',procs:612},
+    nas:{os:'Debian GNU/Linux 12 (bookworm)',kernel:'6.6.44-production+truenas',cpu_model:'Intel Core i3-N305',arch:'x86_64',procs:388},
+    pi:{os:'Raspbian GNU/Linux 12 (bookworm)',kernel:'6.6.51+rpt-rpi-v8',cpu_model:'Cortex-A76',arch:'aarch64',procs:142},
+    ha:{os:'Ubuntu 24.04.1 LTS',kernel:'6.8.0-49-generic',cpu_model:'Intel N100',arch:'x86_64',procs:231,swap_total:4e9,swap_used:0.3e9,
+      containers:[CON('homeassistant','home','ghcr.io/home-assistant/home-assistant:stable','running',4.2,820,{ports:[8123],health:'healthy'}),CON('mosquitto','home','eclipse-mosquitto:2','running',0.1,12,{ports:[1883]}),
+        CON('zigbee2mqtt','home','koenkk/zigbee2mqtt','running',1.3,140,{ports:[8080],restarts:2}),CON('esphome','home','ghcr.io/esphome/esphome','running',0.2,95,{ports:[6052]}),
+        CON('node-red','automations','nodered/node-red:latest','exited',0,0),CON('watchtower','','containrrr/watchtower','running',0,18)],
+      top:TOP([['python3',3.8,820,2],['dockerd',0.6,88],['containerd',0.4,52],['node',0.3,140],['mosquitto',0.1,12],['esphome',0.1,95]])}};
+  COMMON.pve1.top=TOP([['kvm',21.4,24600,3],['pvestatd',0.8,110],['pmxcfs',0.3,62],['pveproxy worker',0.2,410,3],['zfs',0.1,0]]);
+  COMMON.nas.top=TOP([['smbd',2.1,320,4],['middlewared',1.2,890],['zfs',0.9,0],['nginx',0.1,40,3],['python3',0.4,210]]);
+  COMMON.pi.top=TOP([['pihole-FTL',1.1,64],['lighttpd',0.2,12],['php-cgi',0.1,40,4]]);
   const DEMO_EXTRA={
     pve1:{profile:'proxmox',pve_version:'8.3.2',
       guests:[G(100,'docker-host','vm','running',14.2,9.8,16),G(101,'jellyfin','vm','running',22.5,5.1,8),G(102,'win11','vm','stopped',0,0,8),G(110,'vaultwarden','ct','running',0.4,0.2,0.5),G(111,'nginx-proxy','ct','running',0.8,0.3,1),G(112,'paperless','ct','running',2.1,1.6,2),G(113,'test-box','ct','stopped',0,0,1)],
@@ -1021,8 +1284,28 @@ const DEMO=(()=>{
       drives:['sda','sdb','sdc','sdd'].map((d,i)=>({dev:'/dev/'+d,model:'WD Red Plus 8TB',temp_c:36+i,hours:21500}))},
     pi:{profile:'baremetal',health:[]},
     ha:{profile:'vm',virt:'kvm'}};
+  for(const k in COMMON)DEMO_EXTRA[k]={...(DEMO_EXTRA[k]||{}),...COMMON[k]};
+  const pveG=DEMO_EXTRA.pve1.guests;pveG.forEach(g=>{if(g.status==='running'){g.uptime_s=(3+g.id%9)*86400;g.net_in=Math.round(rnd()*3e5);g.net_out=Math.round(rnd()*1e5);g.cpus=g.type==='vm'?4:2;}g.maxdisk=(g.type==='vm'?64:8)*1e9;g.disk=g.type==='ct'?g.maxdisk*(0.2+rnd()*0.5):null;});
+  const guestHist=(id,rng)=>{const gid=+id.split('|')[1],g=pveG.find(x=>x.id===gid);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],netin:[],netout:[]};
+    if(!g||g.status!=='running')return o;for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){o.t.push(t);o.cpu.push(+(g.cpu_pct*(0.6+rnd()*0.8)).toFixed(1));o.mem.push(g.mem*(0.95+rnd()*0.1));o.netin.push(Math.round(g.net_in*(0.5+rnd())));o.netout.push(Math.round(g.net_out*(0.5+rnd())));}return o;};
+  const demoDetail=(type,id,rng)=>{
+    const st=DEMO_STATE||{};const ev=(st.events||[]).filter(e=>e.ref===id);
+    const days=Array.from({length:30},(_,i)=>{const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-29+i);return d.getTime()/1000;});
+    const out=(type==='service'?outages[id]||[]:[]).concat(type==='service'&&downNow[id]?[[downNow[id],null]]:[]);
+    const daily=days.map(t=>{let down=0;for(const[a,b]of out){const e=b??now;down+=Math.max(0,Math.min(e,t+86400)-Math.max(a,t));}const span=Math.min(86400,now-t);return{t,up:span>0?Math.max(0,1-down/span):null,n:Math.round(span/60)};});
+    const incidents=out.map(([a,b])=>({start:a,end:b,dur:(b??now)-a,checks:Math.round(((b??now)-a)/60)})).sort((x,y)=>y.start-x.start);
+    if(type==='service'){const H=svcHist(id,rng),ms=H.ms.filter(v=>v!=null).sort((a,b)=>a-b),pick=p=>ms[Math.min(ms.length-1,Math.floor(p*ms.length))];
+      const U={};['24h','7d','30d'].forEach(r=>{const u=svcHist(id,r).up;U[r]=100*u.reduce((a,b)=>a+b,0)/u.length;});
+      return{uptime:U,ms:ms.length?{avg:ms.reduce((a,b)=>a+b,0)/ms.length,min:ms[0],p50:pick(.5),p95:pick(.95),p99:pick(.99),max:ms[ms.length-1]*1.8,n:ms.length*5}:null,daily,incidents,events:ev};}
+    const H=hostHist(id,rng),avg=k=>{const a=H[k].filter(v=>v!=null);return a.length?a.reduce((x,y)=>x+y,0)/a.length:null;},mx=k=>{const a=H[k].filter(v=>v!=null);return a.length?Math.max(...a):null;};
+    const w=avg('watts');
+    return{uptime:{'24h':100,'7d':100,'30d':id==='pi'?99.93:100},daily,incidents:[],events:ev,
+      summary:{cpu_avg:avg('cpu'),cpu_max:mx('cpu_max'),mem_avg:avg('mem'),mem_max:mx('mem'),temp_max:mx('temp'),watts_avg:w,kwh_month:w==null?null:+(w*0.72).toFixed(1),rx_max:mx('rx'),tx_max:mx('tx')},
+      disks:id==='nas'?{'/':{per_day:12e6,full_days:null},'/mnt/tank':{per_day:95e9,full_days:29.8}}:{'/':{per_day:id==='pve1'?2.1e9:150e6,full_days:id==='pve1'?476:null}}};};
+  let DEMO_STATE=null;
   return{
-    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):upsHist(rng)),
+    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):type==='guest'?guestHist(id,rng):upsHist(rng)),
+    detail:demoDetail,
     state(){
       const sv=services.map(([id,name,group,host,check,target])=>{
         const hs=['24h','7d','30d'].map(r=>cached('service'+id+r,()=>svcHist(id,r)));
@@ -1034,12 +1317,16 @@ const DEMO=(()=>{
         return{id,name,group,check,target,link:check==='http'?target:'',host,host_name:hostName,location:id==='public'?'VPS':'Home',stale:false,up,ms:up?d.ms[d.ms.length-1]:null,err:up?'':'Connection refused',since,checked:now,uptime,hours};});
       const hs=hosts.map(([id,name,kind,m,watts,link])=>{const d=cached('host'+id+'24h',()=>hostHist(id,'24h')),L=d.t.length-1;
         const data=kind==='ping'?{}:{cpu_pct:d.cpu[L],mem_pct:d.mem[L],mem_total:{pve1:64e9,nas:32e9,pi:8e9,ha:16e9}[id],temp_c:d.temp[L],load1:+(d.cpu[L]/25).toFixed(2),cores:{pve1:12,nas:4,pi:4,ha:4}[id],uptime_s:{pve1:19*86400,nas:43*86400,pi:61*86400,ha:8*86400}[id],
-          disks:id==='nas'?[{mount:'/',total:120e9,used:21e9,pct:17.5},{mount:'/mnt/tank',total:21.8e12,used:21.8e12*d.disk[L]/100,pct:d.disk[L]}]:[{mount:'/',total:{pve1:2e12,pi:64e9,ha:256e9}[id],used:0,pct:d.disk[L]}]};
-        if(data.mem_total)data.mem_used=data.mem_total*data.mem_pct/100;
+          disks:id==='nas'?[{mount:'/',total:120e9,used:21e9,pct:17.5},{mount:'/mnt/tank',total:21.8e12,used:21.8e12*d.disk[L]/100,pct:d.disk[L]}]:[{mount:'/',total:{pve1:2e12,pi:64e9,ha:256e9}[id],used:{pve1:2e12,pi:64e9,ha:256e9}[id]*d.disk[L]/100,pct:d.disk[L]}]};
+        if(data.mem_total){data.mem_used=data.mem_total*data.mem_pct/100;data.mem_cache=(data.mem_total-data.mem_used)*0.55;}
+        if(kind!=='ping'){data.net={rx:d.rx[L],tx:d.tx[L],nics:[{name:id==='pi'?'eth0':'enp1s0',rx:d.rx[L],tx:d.tx[L]}]};data.io={read:d.rd[L],write:d.wr[L],disks:[{name:id==='pi'?'mmcblk0':'nvme0n1',read:d.rd[L],write:d.wr[L],busy:+(rnd()*8).toFixed(1)}]};
+          data.load5=+(data.load1*0.9).toFixed(2);data.load15=+(data.load1*0.85).toFixed(2);data.cpu={iowait:d.iowait[L],steal:0,cores:Array.from({length:data.cores},()=>+Math.min(100,data.cpu_pct*(0.3+rnd()*1.6)).toFixed(1))};}
         Object.assign(data,DEMO_EXTRA[id]||{});
         return{id,name,kind,link,location:'Home',stale:false,online:true,since:now-20*86400,err:'',data,watts:watts==null?null:d.watts[L],ping:kind==='ping'?d.ping[L]:null,checked:now,disk_warn:85,temp_warn:80,has_power:watts!=null};});
+      const ha=hs.find(x=>x.id==='ha'),hc=ha.data.containers.find(c=>c.name==='homeassistant');
+      const svHA=sv.find(x=>x.id==='ha');svHA.container={name:hc.name,state:hc.state,status:hc.status,health:hc.health,cpu_pct:hc.cpu_pct,mem:hc.mem,restarts:0,image:hc.image,host:'ha',host_name:ha.name,auto:true};
       const u=cached('ups24h',()=>upsHist('24h'));
-      return{title:'Homelab',now,interval:60,last_check:now-20,services:sv,hosts:hs,
+      return DEMO_STATE={title:'Homelab',now,interval:60,last_check:now-20,services:sv,hosts:hs,
         locations:[{name:'VPS',kind:'server',last:now-20,ok:true},{name:'Home',kind:'probe',last:now-34,ok:true,interval:60}],
         ups:[{id:'ups',name:'UPS 1500 VA',location:'Home',stale:false,online:true,err:'',data:{status:'OL',onbatt:false,lowbatt:false,load:u.load[u.load.length-1],watts:u.watts[u.watts.length-1],charge:100,runtime_s:2280,model:'Line-interactive 1500 VA'}}],
         events:[

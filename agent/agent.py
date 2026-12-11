@@ -8,8 +8,10 @@ minute.
 It has three versions, picked with --profile (or AGENT_PROFILE), or detected
 automatically:
 
-  vm         virtual machines and LXC containers: CPU, memory, disks, load,
-             uptime. No temperatures or disk health (a VM has no real sensors).
+  vm         virtual machines and LXC containers: CPU (per core, I/O wait),
+             memory, disks, network and disk traffic, load, uptime, the
+             busiest processes and Docker containers. No temperatures or disk
+             health (a VM has no real sensors).
   baremetal  physical machines: everything above, plus CPU and drive
              temperatures, SMART health per drive, ZFS pool and mdadm RAID
              health. SMART needs smartmontools and root.
@@ -27,10 +29,14 @@ Environment variables
   AGENT_TOKEN    if set, requests must send "Authorization: Bearer <token>"
   AGENT_MOUNTS   comma-separated mount points to report (default: all real
                  filesystems except tiny boot partitions)
+  AGENT_DOCKER   0 to leave Docker containers out (default 1: read them from
+                 the Docker socket when it's there)
+  DOCKER_SOCKET  path to the Docker socket (default /var/run/docker.sock)
   HOST_ROOT      prefix for /proc, /sys and mount points when the agent runs
                  in a container (default: empty)
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -61,33 +67,180 @@ def _read(path, default=""):
         return default
 
 
-class CpuSampler(threading.Thread):
-    """Samples /proc/stat every few seconds so a request gets a current CPU %."""
+DISK_RE = re.compile(r"^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$")
+VIRTUAL_NIC = ("lo", "veth", "tap", "fwbr", "fwpr", "fwln", "docker", "br-", "virbr", "vnet", "cali", "flannel",
+               "cni", "kube", "tun", "wg", "tailscale", "zt", "vmbr", "bond", "dummy", "ifb")
+CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+
+
+class Sampler(threading.Thread):
+    """Samples /proc every few seconds so a request gets current rates:
+    CPU (total, per core, I/O wait, steal), network and disk traffic, and the
+    busiest processes."""
 
     def __init__(self, every=5):
         super().__init__(daemon=True)
         self.every = every
         self.pct = None
+        self.cpu = {}
+        self.net = {}
+        self.io = {}
+        self.procs = []
+        self._n = 0
         self._last = self._snap()
+        self._lproc = (time.monotonic(), self._proc_snap())
+
+    @staticmethod
+    def _cpu_lines():
+        out = {}
+        for line in _read("/proc/stat").splitlines():
+            if not line.startswith("cpu"):
+                break
+            parts = line.split()
+            vals = [int(x) for x in parts[1:9]] + [0] * (8 - len(parts[1:9]))
+            out[parts[0]] = vals
+        return out
+
+    @staticmethod
+    def _nics():
+        """Physical (or the VM's virtual) network cards, not bridges or VM taps.
+        A container has no such card, so then everything but loopback counts."""
+        rows = {}
+        for line in _read("/proc/net/dev").splitlines()[2:]:
+            name, _, rest = line.partition(":")
+            name, parts = name.strip(), rest.split()
+            if len(parts) >= 9:
+                rows[name] = (int(parts[0]), int(parts[8]))
+        phys = {n: v for n, v in rows.items() if os.path.exists(_p(f"/sys/class/net/{n}/device"))
+                and not n.startswith(VIRTUAL_NIC)}
+        return phys or {n: v for n, v in rows.items() if n != "lo" and not n.startswith(("veth", "docker", "br-"))}
+
+    @staticmethod
+    def _disks():
+        out = {}
+        for line in _read("/proc/diskstats").splitlines():
+            parts = line.split()
+            if len(parts) >= 13 and DISK_RE.match(parts[2]):
+                out[parts[2]] = (int(parts[5]) * 512, int(parts[9]) * 512, int(parts[12]))
+        return out
+
+    @staticmethod
+    def _proc_snap():
+        snap = {}
+        try:
+            pids = [p for p in os.listdir(_p("/proc")) if p.isdigit()]
+        except OSError:
+            return snap
+        for pid in pids:
+            try:
+                with open(_p(f"/proc/{pid}/stat")) as f:
+                    raw = f.read()
+            except OSError:
+                continue
+            l, r = raw.find("("), raw.rfind(")")
+            rest = raw[r + 2:].split()
+            if len(rest) < 22:
+                continue
+            ticks = int(rest[11]) + int(rest[12])
+            rss = int(rest[21]) * 4096
+            snap[pid] = (raw[l + 1:r], ticks, rss)
+        return snap
 
     def _snap(self):
-        line = _read("/proc/stat").split("\n", 1)[0].split()
-        if not line or line[0] != "cpu":
-            return None
-        vals = [int(x) for x in line[1:]]
-        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)  # idle + iowait
-        return sum(vals[:8]), idle
+        return {"t": time.monotonic(), "cpu": self._cpu_lines(), "net": self._nics(), "io": self._disks()}
+
+    def _procs(self, dt):
+        cur = self._proc_snap()
+        last, self._lproc = self._lproc, (time.monotonic(), cur)
+        if not last:
+            return
+        dt = time.monotonic() - last[0]
+        if dt <= 0:
+            return
+        rows = {}
+        for pid, (name, ticks, rss) in cur.items():
+            prev = last[1].get(pid)
+            cpu = 100.0 * (ticks - prev[1]) / CLK_TCK / dt if prev and prev[0] == name else 0.0
+            # threads of one program (php-fpm, postgres) are added up under its name
+            if not rss and "/" in name:
+                name = name.split("/")[0]  # kernel threads: kworker/3:1 -> kworker
+            r = rows.setdefault(name, {"name": name[:40], "cpu": 0.0, "mem": 0, "n": 0})
+            r["cpu"] += max(0.0, cpu)
+            r["mem"] += rss
+            r["n"] += 1
+        top = [r for r in sorted(rows.values(), key=lambda r: -r["cpu"])[:6] if r["cpu"] >= 0.05]
+        top += [r for r in sorted(rows.values(), key=lambda r: -r["mem"])[:6] if r not in top]
+        for r in top:
+            r["cpu"] = round(r["cpu"], 1)
+        self.procs = top
 
     def run(self):
         while True:
             time.sleep(self.every)
-            cur = self._snap()
-            if cur and self._last:
-                dt = cur[0] - self._last[0]
-                di = cur[1] - self._last[1]
-                if dt > 0:
-                    self.pct = round(max(0.0, min(100.0, 100.0 * (dt - di) / dt)), 1)
-            self._last = cur
+            try:
+                self._tick()
+            except Exception:  # noqa: BLE001  never let one odd /proc file stop sampling
+                pass
+
+    def _tick(self):
+        cur, last = self._snap(), self._last
+        self._last = cur
+        dt = cur["t"] - last["t"]
+        if dt <= 0:
+            return
+
+        def pct(a, b):
+            tot = sum(b) - sum(a)
+            if tot <= 0:
+                return None
+            idle = (b[3] + b[4]) - (a[3] + a[4])
+            return {"busy": round(max(0.0, min(100.0, 100.0 * (tot - idle) / tot)), 1),
+                    "iowait": round(100.0 * max(0, b[4] - a[4]) / tot, 1),
+                    "steal": round(100.0 * max(0, b[7] - a[7]) / tot, 1),
+                    "system": round(100.0 * max(0, (b[2] + b[5] + b[6]) - (a[2] + a[5] + a[6])) / tot, 1)}
+        tot = pct(last["cpu"].get("cpu", []), cur["cpu"].get("cpu", [])) if "cpu" in cur["cpu"] and "cpu" in last["cpu"] else None
+        if tot:
+            self.pct = tot["busy"]
+            cores = [pct(last["cpu"][k], v) for k, v in cur["cpu"].items() if k != "cpu" and k in last["cpu"]]
+            self.cpu = {"iowait": tot["iowait"], "steal": tot["steal"], "system": tot["system"],
+                        "cores": [c["busy"] if c else None for c in cores]}
+        nics = []
+        rx = tx = 0.0
+        for n, (r, t) in cur["net"].items():
+            if n in last["net"]:
+                dr, dtx = max(0, r - last["net"][n][0]) / dt, max(0, t - last["net"][n][1]) / dt
+                rx, tx = rx + dr, tx + dtx
+                nics.append({"name": n, "rx": round(dr), "tx": round(dtx)})
+        self.net = {"rx": round(rx), "tx": round(tx), "nics": nics}
+        disks = []
+        rd = wr = 0.0
+        for n, (r, w, busy) in cur["io"].items():
+            if n in last["io"]:
+                a = last["io"][n]
+                dr, dw = max(0, r - a[0]) / dt, max(0, w - a[1]) / dt
+                rd, wr = rd + dr, wr + dw
+                disks.append({"name": n, "read": round(dr), "write": round(dw),
+                              "busy": round(min(100.0, max(0, busy - a[2]) / (dt * 10)), 1)})
+        self.io = {"read": round(rd), "write": round(wr), "disks": disks}
+        self._n += 1
+        if self._n % 2 == 1:
+            self._procs(dt)
+
+
+def system_info():
+    """Facts that don't change while the agent runs."""
+    osr = {}
+    for line in _read("/etc/os-release").splitlines():
+        k, _, v = line.partition("=")
+        osr[k] = v.strip().strip('"')
+    model = ""
+    for line in _read("/proc/cpuinfo").splitlines():
+        if line.startswith(("model name", "Model", "Hardware")):
+            model = line.partition(":")[2].strip()
+            break
+    model = re.sub(r"\s+", " ", re.sub(r"\((R|TM)\)|CPU @.*$|\d+-Core Processor", "", model)).strip()
+    return {"os": osr.get("PRETTY_NAME", ""), "kernel": _read("/proc/sys/kernel/osrelease").strip(),
+            "cpu_model": model[:80], "arch": os.uname().machine}
 
 
 def memory():
@@ -102,10 +255,14 @@ def memory():
     used = max(0, total - avail)
     swap_total = info.get("SwapTotal", 0)
     swap_used = max(0, swap_total - info.get("SwapFree", 0))
+    cache = info.get("Cached", 0) + info.get("Buffers", 0) + info.get("SReclaimable", 0)
     return {
         "mem_total": total,
         "mem_used": used,
+        "mem_cache": min(cache, max(0, total - used)),
         "mem_pct": round(100.0 * used / total, 1) if total else None,
+        "swap_total": swap_total,
+        "swap_used": swap_used,
         "swap_pct": round(100.0 * swap_used / swap_total, 1) if swap_total else None,
     }
 
@@ -302,6 +459,98 @@ def smart_scan():
     return {"health": health, "drives": drives}
 
 
+class DockerSocket(http.client.HTTPConnection):
+    def __init__(self, path, timeout=5):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def _docker_get(path, sock):
+    c = DockerSocket(sock)
+    try:
+        c.request("GET", path)
+        r = c.getresponse()
+        body = r.read(4 << 20)
+        if r.status != 200:
+            raise RuntimeError(f"Docker said {r.status}")
+        return json.loads(body)
+    finally:
+        c.close()
+
+
+_DOCKER_PREV = {}
+
+
+def docker_scan():
+    """Containers on this machine, from the Docker socket (read only: GET requests)."""
+    sock = os.environ.get("DOCKER_SOCKET") or _p("/var/run/docker.sock")
+    if os.environ.get("AGENT_DOCKER", "1") == "0" or not os.path.exists(sock):
+        return None
+    try:
+        lst = _docker_get("/containers/json?all=1", sock)
+    except PermissionError:
+        return {"error": "No access to the Docker socket. Rerun install.sh to give the agent access."}
+    except (OSError, RuntimeError, ValueError) as e:
+        return {"error": f"Docker isn't answering: {str(e)[:80]}"}
+    out, now = [], time.monotonic()
+    for c in lst[:200]:
+        cid = c.get("Id", "")
+        name = (c.get("Names") or ["/" + cid[:12]])[0].lstrip("/")
+        labels = c.get("Labels") or {}
+        item = {"id": cid[:12], "name": name[:60], "image": str(c.get("Image", ""))[:80],
+                "state": c.get("State", ""), "status": str(c.get("Status", ""))[:60],
+                "project": str(labels.get("com.docker.compose.project", ""))[:40],
+                "created": c.get("Created")}
+        ports = sorted({p.get("PublicPort") for p in c.get("Ports") or [] if p.get("PublicPort")})
+        if ports:
+            item["ports"] = ports[:8]
+        try:
+            ins = _docker_get(f"/containers/{cid}/json", sock)
+            st = ins.get("State") or {}
+            item["restarts"] = ins.get("RestartCount", 0)
+            item["health"] = (st.get("Health") or {}).get("Status", "")
+            item["exit_code"] = st.get("ExitCode")
+            item["started"] = st.get("StartedAt", "")[:19]
+            item["policy"] = ((ins.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name", "")
+        except (OSError, RuntimeError, ValueError):
+            pass
+        if item["state"] == "running":
+            try:
+                stt = _docker_get(f"/containers/{cid}/stats?stream=false&one-shot=true", sock)
+                cpu = (stt.get("cpu_stats") or {})
+                tot = (cpu.get("cpu_usage") or {}).get("total_usage", 0)
+                sysu = cpu.get("system_cpu_usage", 0)
+                ncpu = cpu.get("online_cpus") or len((cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+                mem = stt.get("memory_stats") or {}
+                cache = (mem.get("stats") or {}).get("inactive_file", 0)
+                item["mem"] = max(0, mem.get("usage", 0) - cache) or None
+                item["mem_limit"] = mem.get("limit")
+                nets = stt.get("networks") or {}
+                rx = sum(n.get("rx_bytes", 0) for n in nets.values())
+                tx = sum(n.get("tx_bytes", 0) for n in nets.values())
+                prev = _DOCKER_PREV.get(cid)
+                if prev and sysu > prev[1]:
+                    item["cpu_pct"] = round(max(0.0, (tot - prev[0]) / (sysu - prev[1]) * ncpu * 100), 1)
+                    dt = now - prev[4]
+                    if dt > 0:
+                        item["net_in"] = round(max(0, rx - prev[2]) / dt)
+                        item["net_out"] = round(max(0, tx - prev[3]) / dt)
+                _DOCKER_PREV[cid] = (tot, sysu, rx, tx, now)
+            except (OSError, RuntimeError, ValueError, TypeError):
+                pass
+        out.append(item)
+    out.sort(key=lambda x: (x["project"], x["name"]))
+    return {"containers": out}
+
+
+_GUEST_COUNTERS = {}
+
+
 def proxmox_scan():
     node = socket.gethostname().split(".")[0]
 
@@ -312,15 +561,29 @@ def proxmox_scan():
         return json.loads(out)
 
     guests = []
+    now = time.monotonic()
+    last = _GUEST_COUNTERS.get("t"), _GUEST_COUNTERS.get("v", {})
+    counters = {}
     for kind, path in (("vm", f"/nodes/{node}/qemu"), ("ct", f"/nodes/{node}/lxc")):
         for g in pvesh(path):
+            vid = int(g.get("vmid", 0))
+            c = tuple(int(g.get(k) or 0) for k in ("netin", "netout", "diskread", "diskwrite"))
+            counters[vid] = c
+            rates = {}
+            if last[0] and vid in last[1] and now > last[0]:
+                dt = now - last[0]
+                rates = {k: round(max(0, c[i] - last[1][vid][i]) / dt)
+                         for i, k in enumerate(("net_in", "net_out", "disk_read", "disk_write"))}
             guests.append({
-                "id": int(g.get("vmid", 0)), "type": kind, "name": g.get("name", ""),
+                "id": vid, "type": kind, "name": g.get("name", ""),
                 "status": g.get("status", "unknown"),
                 "cpu_pct": round(float(g.get("cpu") or 0) * 100, 1),
                 "cpus": g.get("cpus"), "mem": g.get("mem"), "maxmem": g.get("maxmem"),
+                "disk": g.get("disk") or None, "maxdisk": g.get("maxdisk") or None,
                 "uptime_s": g.get("uptime"), "template": bool(g.get("template")),
+                "tags": str(g.get("tags") or "")[:60], **rates,
             })
+    _GUEST_COUNTERS.update(t=now, v=counters)
     guests = [g for g in guests if not g["template"]]
     guests.sort(key=lambda g: g["id"])
     storage = []
@@ -356,7 +619,8 @@ class Extras:
         self.profile = profile
         self.smart = Background(smart_scan, 600) if profile in ("baremetal", "proxmox") else None
         self.pve = Background(proxmox_scan, 20) if profile == "proxmox" else None
-        for t in (self.smart, self.pve):
+        self.docker = Background(docker_scan, 20)
+        for t in (self.smart, self.pve, self.docker):
             if t:
                 t.start()
 
@@ -378,6 +642,12 @@ class Extras:
                 data["disks"] = data.get("disks", []) + v["storage"]
                 data["pve_version"] = v["version"]
                 health += v["health"]
+        dk = self.docker.value
+        if isinstance(dk, dict):
+            if "error" in dk:
+                data["docker_error"] = dk["error"]
+            else:
+                data["containers"] = dk.get("containers", [])
         data["health"] = health
         if self.profile == "vm":
             data["temp_c"] = None  # a VM's "sensors" are emulated
@@ -386,25 +656,37 @@ class Extras:
 
 def snapshot(cpu, extras=None):
     load = _read("/proc/loadavg").split()
+    procs = load[3].split("/") if len(load) > 3 else []
     up = _read("/proc/uptime").split()
     hostname = (_read("/etc/hostname").strip() if ROOT else "") or socket.gethostname()
     data = {
-        "agent": "homelab-dash/1",
+        "agent": "homelab-dash/2",
         "hostname": hostname,
         "time": int(time.time()),
         "uptime_s": int(float(up[0])) if up else None,
         "cpu_pct": cpu.pct,
         "cores": os.cpu_count(),
         "load1": float(load[0]) if load else None,
+        "load5": float(load[1]) if len(load) > 1 else None,
+        "load15": float(load[2]) if len(load) > 2 else None,
+        "procs": int(procs[1]) if len(procs) > 1 else None,
+        "cpu": cpu.cpu,
+        "net": cpu.net,
+        "io": cpu.io,
+        "top": cpu.procs,
         "temp_c": temperature(),
         "disks": disks(),
     }
     data.update(memory())
+    data.update(SYSINFO)
     if extras:
         data["profile"] = extras.profile
         data["virt"] = getattr(extras, "virt", "")
         extras.add(data)
     return data
+
+
+SYSINFO = {}
 
 
 def serve():
@@ -416,10 +698,11 @@ def serve():
     profile = detected if args.profile == "auto" else args.profile
     extras = Extras(profile)
     extras.virt = virt
+    SYSINFO.update(system_info())
     listen = os.environ.get("AGENT_LISTEN", "0.0.0.0:9101")
     host, _, port = listen.rpartition(":")
     token = os.environ.get("AGENT_TOKEN", "")
-    cpu = CpuSampler()
+    cpu = Sampler()
     cpu.start()
     if args.print:
         time.sleep(6)

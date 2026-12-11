@@ -192,6 +192,28 @@ Click **Add or edit checks** at the top of the dashboard to add, change or remov
 - **Weekly report:** every Monday at 09:00 you get a summary on your alert channels: uptime per service (only the ones under 100% are listed), incidents, disk growth with a "full in about N days" estimate, and expiring certificates. Set `TZ=Europe/Zurich` (your zone) in `vps/.env` so it arrives at your 9 o'clock. Change the time with `report_day` and `report_time` under `[alerts]`, turn it off with `weekly_report = false`, or send one now with `docker compose exec homelab-dash python3 collector.py --send-report`.
 - **Public status page:** in Customize, tick "Public page" on what you want to share. It's at `/status` (for example `https://homelab.cedlabs.net/status`), needs no password, and only shows names, up/down, uptime and player counts. It never shows addresses or error messages. Set its title with `status_title` under `[general]`.
 
+## Detail pages
+
+Click a host's name (or Details) to open everything about it:
+
+- **Right now:** CPU per core, time spent waiting on disk, memory split into used, cache and free, swap, network and disk traffic per card and disk, load over 1, 5 and 15 minutes, temperature and power with a kWh-per-month estimate.
+- **History charts** for the chosen range: CPU (average and peak), memory and swap, network, disk activity, fullest disk, load, temperature, power and ping.
+- **Disks** with how fast each one grows per day over the last week, and when it's full at that pace.
+- **VMs and containers** on a Proxmox host: CPU, memory, disk, network and uptime. Click a row for its own charts.
+- **Docker containers**, grouped by compose project: state, health, CPU, memory, network, restarts and published ports.
+- **Busiest programs** by CPU and by memory, plus SMART drives and pool health, uptime for each of the last 30 days, outages and alerts.
+
+Click a service's Details for uptime over 24 hours, 7 days and 30 days, response time (average, median, 95% and 99%, slowest), response time and player charts, uptime per day, its outages and its alerts.
+
+The new numbers come from the agent, so update it on each machine: `cd /opt/homelab_status && sudo git pull && sudo sh agent/install.sh <version>`. Hosts with the old agent keep working and just show less.
+
+## Docker containers
+
+The agent lists the Docker containers on its machine when it can read the Docker socket. It only reads from it. `install.sh` gives the agent access when Docker is installed. Run it with `AGENT_DOCKER=0` to leave Docker out. Access to the Docker socket is as powerful as root, so only do this on machines where that's fine for the agent.
+
+- You get an alert when a running container stops, or its health check turns unhealthy, and again when it recovers. It's covered by the same "Alert when one of its VMs or containers stops" setting as VMs.
+- **Services are linked to their container:** when a service's port is published by exactly one container on its host, the tile shows that container's state, CPU and memory. To pick it yourself, choose the host and then the container in the editor (or set `container = "name"` on a service in config.toml).
+
 ## The planner
 
 The Homelab planner lives at `/planner` (the "Planner" button on the page). It's the same planner as before: rack, room, network, services and power. The difference is that "Save plan" now stores the plan on the server, in `data/plan.json`, so it's the same on every device. Saving needs the page password, like the editor.
