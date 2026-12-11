@@ -673,8 +673,15 @@ class Pterodactyl:
     def _get(self, path):
         req = urllib.request.Request(self.url + path, headers={
             "Authorization": f"Bearer {self.key}", "Accept": "Application/vnd.pterodactyl.v1+json", "User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=10, context=_ssl_ctx(True)) as r:
-            return json.loads(r.read(4 << 20))
+        try:
+            with urllib.request.urlopen(req, timeout=10, context=_ssl_ctx(True)) as r:
+                return json.loads(r.read(4 << 20))
+        except urllib.error.HTTPError as e:
+            hint = {401: "the API key was refused (wrong key, or Allowed IPs doesn't include this machine)",
+                    403: "the API key may not do this", 404: "no Pterodactyl API there: url should be the panel's base address"}
+            raise ValueError(f"{self.url + path.split('?')[0]} answered {e.code}: {hint.get(e.code, e.reason)}") from None
+        except json.JSONDecodeError:
+            raise ValueError(f"{self.url + path.split('?')[0]} didn't answer with JSON: is url the panel's base address?") from None
 
     def _list(self):
         out = []
@@ -690,8 +697,8 @@ class Pterodactyl:
                 if out or not typ.startswith("?type"):
                     return out
                 # a non-admin key gets an empty list for admin-all: ask for its own servers
-            except urllib.error.HTTPError as e:
-                if e.code in (401, 403) and typ.startswith("?type"):
+            except ValueError as e:
+                if (" 401:" in str(e) or " 403:" in str(e)) and typ.startswith("?type"):
                     out = []
                     continue   # not an admin key: just the servers this account can see
                 raise
@@ -1958,7 +1965,7 @@ class Monitor:
             try:
                 rnd["ptero"] = self.ptero_client.read()
             except Exception as e:  # noqa: BLE001
-                rnd["ptero"] = {"error": f"Pterodactyl panel: {_short_err(e)}"}
+                rnd["ptero"] = {"error": f"Pterodactyl panel: {str(e)[:190] if isinstance(e, ValueError) else _short_err(e)}"}
             err = rnd["ptero"].get("error") if isinstance(rnd["ptero"], dict) else None
             if err != getattr(self, "_ptero_err", None):
                 self._ptero_err = err
