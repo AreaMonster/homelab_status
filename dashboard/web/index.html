@@ -26,6 +26,9 @@ a{color:var(--rose)}
 header.band{padding-bottom:8px}
 .top{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;justify-content:space-between}
 .sub{color:var(--mute);margin:8px 0 0;font-size:15px}
+.fresh{margin:4px 0 0;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.fresh i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:6px;vertical-align:0}
+.fresh.late i{background:var(--warn)}
 .demo{display:none;margin-top:14px;padding:10px 14px;border:1px dashed var(--dusk);border-radius:10px;color:var(--mute);font-size:14px}
 .demo.on{display:block}
 a.btn{display:inline-flex;align-items:center;text-decoration:none}
@@ -277,7 +280,7 @@ dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-ite
   <div class="top">
     <div>
       <h1 id="title">Homelab status</h1>
-      <p class="sub" id="headline">Loading…</p>
+      <p class="sub" id="headline">Loading…</p><p class="fresh" id="fresh" aria-live="off"></p>
     </div>
     <div class="topr">
       <input type="search" class="search" id="q" placeholder="Search  ( / )" aria-label="Search services and hosts">
@@ -285,7 +288,7 @@ dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-ite
       <button id="editBtn" hidden>Add or edit checks</button>
       <a class="btn" id="planBtn" href="planner" hidden>Planner</a>
       <div class="seg rng" role="group" aria-label="Time range" id="range">
-        <button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
+        <button data-r="1h" aria-pressed="false">1 hour</button><button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
       </div>
     </div>
   </div>
@@ -321,7 +324,7 @@ dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-ite
 <dialog id="svcDlg" aria-labelledby="dlgTitle">
   <div class="hd"><div><h2 id="dlgTitle"></h2><p class="sub" id="dlgSub"></p></div><button class="ghost sm" id="dlgClose">Close</button></div>
   <div class="seg rng" role="group" aria-label="Time range" style="margin-top:12px">
-    <button class="sm" data-r="24h">24 hours</button><button class="sm" data-r="7d">7 days</button><button class="sm" data-r="30d">30 days</button>
+    <button class="sm" data-r="1h">1 hour</button><button class="sm" data-r="24h">24 hours</button><button class="sm" data-r="7d">7 days</button><button class="sm" data-r="30d">30 days</button>
   </div>
   <div id="dlgBody"></div>
 </dialog>
@@ -336,7 +339,7 @@ dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-ite
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SERIES=['var(--s1)','var(--s2)','var(--s3)'];
-const RANGE_SPAN={'24h':86400,'7d':7*86400,'30d':30*86400};
+const RANGE_SPAN={'1h':3600,'24h':86400,'7d':7*86400,'30d':30*86400};
 const ICON={
   up:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--good)"/><path d="M4.6 8.3l2.2 2.2 4.6-4.8" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--crit)"/><path d="M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -362,7 +365,7 @@ function guestBackup(d,g){const b=d.backups;if(!b||!(b.jobs?.length||Object.keys
 function staleGuests(d){return (d.guests||[]).filter(g=>g.status==='running').map(g=>[g,guestBackup(d,g)]).filter(([,b])=>b&&(b.cls==='old'||b.cls==='none'));}
 const fmtDur=s=>{if(s==null)return '–';s=Math.max(0,s);if(s<90)return Math.round(s)+' s';if(s<5400)return Math.round(s/60)+' min';if(s<172800)return (s/3600).toFixed(s<36000?1:0)+' h';return Math.round(s/86400)+' days';};
 const fmtTime=(ts,withDay)=>new Date(ts*1000).toLocaleString([],withDay?{weekday:'short',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
-const fmtWhen=(ts,span)=>new Date(ts*1000).toLocaleString([],span>86400*2?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{weekday:'short',hour:'2-digit',minute:'2-digit'});
+const fmtWhen=(ts,span)=>new Date(ts*1000).toLocaleString([],span<=7200?{hour:'2-digit',minute:'2-digit',second:'2-digit'}:span>86400*2?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{weekday:'short',hour:'2-digit',minute:'2-digit'});
 const ago=ts=>ts?fmtDur(nowS()-ts)+' ago':'never';
 const nowS=()=>Math.floor(Date.now()/1000);
 const sev=(v,warn)=>v==null?'':v>=warn?'c':v>=warn-10?'w':'';
@@ -447,6 +450,8 @@ function lineChart(box,{d,series,unit,yMax,fmt,label,h=150,noTable,stack}){
 // x-axis ticks on whole local hours or midnights, as many as fit the width
 function timeTicks(from,to,pw){
   const span=to-from,maxN=Math.max(2,Math.floor(pw/64)),H=3600,D=86400;
+  if(span<=2*H){const out=[],st=[300,600,900,1800].find(s=>span/s<=maxN)||1800;
+    for(let t=Math.ceil(from/st)*st;t<=to;t+=st)out.push({t,label:new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})});return out;}
   const step=[H,2*H,3*H,6*H,12*H,D,2*D,7*D,14*D].find(s=>span/s<=maxN)||14*D;
   const d=new Date(from*1000),out=[];d.setMinutes(0,0,0);
   if(step>=D)d.setHours(24,0,0,0);
@@ -553,7 +558,7 @@ const muteSel=x=>{const opts=[[0,'Alerts on'],[1,'Pause 1 hour'],[8,'Pause 8 hou
   return `<select data-mute="${esc(x.id)}" aria-label="Alerts for ${esc(x.name)}">${x.muted_until?`<option value="" selected>Paused until ${esc(fmtTime(x.muted_until,true))}</option>`:''}${opts.map(([h,l])=>`<option value="${h}"${!x.muted_until&&!h?' selected':''}>${l}</option>`).join('')}</select>`;};
 const arrHTML=x=>`<div class="arr"><button class="sm" data-move="-1" aria-label="Move ${esc(x.name)} earlier">←</button><button class="sm" data-move="1" aria-label="Move ${esc(x.name)} later">→</button>${muteSel(x)}<label class="share"><input type="checkbox" data-share="${esc(x.id)}"${x.shared?' checked':''}>Public page</label></div>`;
 
-const rangeName=()=>({'24h':'24 hours','7d':'7 days','30d':'30 days'})[range];
+const rangeName=()=>({'1h':'1 hour','24h':'24 hours','7d':'7 days','30d':'30 days'})[range];
 
 function renderServices(){
   const S=state,groups={},shown=byLayout(S.services,'services').filter(matchQ);
@@ -750,7 +755,7 @@ async function openService(id,quiet){
     ${pd?`<div class="dsec"><h3>Availability of the public URL <small>${esc(s.public.url)}</small></h3><div id="dStrip2"></div></div>`:''}
     <div class="dsec"><h3>Last 30 days <small>one bar per day</small></h3>${dailyHTML(D.daily)}</div>
     <div class="grid2"><div class="dsec"><h3>Outages</h3>${incidentsHTML(D.incidents,s.name)}</div><div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div></div>`;
-  const span=RANGE_SPAN[range],n=range==='24h'?48:range==='7d'?56:60,b=span/n,start=Math.floor((nowS()-span)/b)*b+b;
+  const span=RANGE_SPAN[range],n=range==='1h'?60:range==='24h'?48:range==='7d'?56:60,b=span/n,start=Math.floor((nowS()-span)/b)*b+b;
   const cellsOf=x=>{const out=[];for(let i=0;i<n;i++){const t0=start+i*b,ix=x.t.map((t,j)=>t>=t0&&t<t0+b?j:-1).filter(j=>j>=0);const ups=ix.map(j=>x.up[j]).filter(v=>v!=null),ms=ix.map(j=>x.ms[j]).filter(v=>v!=null);out.push({t:t0,b,up:ups.length?ups.reduce((a,c)=>a+c,0)/ups.length:null,ms:ms.length?ms.reduce((a,c)=>a+c,0)/ms.length:null});}return out;};
   const ax=`<div class="stripax"><span>${esc(rangeName())} ago</span><span>now</span></div>`;
   $('#dStrip').innerHTML=stripHTML(cellsOf(h),'bigstrip')+ax;
@@ -843,7 +848,7 @@ async function openHost(id,quiet){
   const updHTML=UP||imgUp.length?`<div class="dsec"><h3>Updates <small>${UP?.lists_age_h!=null?`package lists ${UP.lists_age_h<1?'under an hour':Math.round(UP.lists_age_h)+' h'} old`:'checked every 6 hours'}</small></h3>
     ${UP?.reboot?`<p class="note" style="color:var(--warn)"><b>Needs a reboot.</b> ${esc(UP.reboot_why||'')}</p>`:''}
     ${UP?`<p class="note">${UP.packages?`<b>${UP.packages}</b> package update${UP.packages>1?'s':''} waiting${UP.security?`, <b style="color:var(--crit)">${UP.security} security</b>`:''}.`:'All packages are up to date.'}${UP.error?' '+esc(UP.error):''}</p>
-      ${(UP.names||[]).length?`<div class="chips">${UP.names.map(n=>`<span class="chip">${esc(n)}</span>`).join('')}${UP.packages>UP.names.length?`<span class="chip">+${UP.packages-UP.names.length} more</span>`:''}</div>`:''}`:''}
+      ${(UP.names||[]).length?`<div class="chips">${UP.names.slice(0,14).map(n=>`<span class="chip">${esc(n)}</span>`).join('')}${UP.packages>Math.min(14,UP.names.length)?`<span class="chip" title="${esc(UP.names.slice(14).join(', '))}">+${UP.packages-Math.min(14,UP.names.length)} more</span>`:''}</div>`:''}`:''}
     ${imgUp.length?`<p class="note" style="margin-top:10px">Newer images for: ${imgUp.map(x=>`<b>${esc(x.label||x.name)}</b> <small>(${esc(x.image)})</small>`).join(', ')}. Pull and recreate these containers to update them.</p>`:''}</div>`:'';
   const svcHTML=services.length?`<div class="dsec"><h3>Services on this host</h3><div class="chips">${services.map(sv=>`<a href="#" class="chip ${isDown(sv)?'bad':'good'}" style="text-decoration:none;font-size:13px;padding:3px 10px" data-hist="${esc(sv.id)}">${sv.up===false?ICON.down.replace('aria-hidden','style="width:12px;height:12px" aria-hidden'):ICON.up.replace('aria-hidden','style="width:12px;height:12px" aria-hidden')} ${esc(sv.name)}</a>`).join('')}</div></div>`:'';
   body.innerHTML=`<div class="kpis">
@@ -1332,8 +1337,21 @@ function setRange(r){range=r;try{localStorage.setItem('homelab-dash-range',r);}c
 for(const g of document.querySelectorAll('.rng'))g.addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(b)setRange(b.dataset.r);});
 for(const b of document.querySelectorAll('.rng button'))b.setAttribute('aria-pressed',b.dataset.r===range);
 
+// "Updated 12 s ago": shows each place's latest round, ticking every second
+let fetchedAt=0;
+function showFresh(){const el=$('#fresh');if(!el||!full)return;if(demo){el.textContent='';return;}
+  const now=nowS(),locs=(full.locations||[]).filter(l=>l.last),iv=full.interval||60;
+  if(!locs.length){el.textContent='';return;}
+  const late=locs.some(l=>now-l.last>2*(l.interval||iv)+15);
+  el.classList.toggle('late',late);
+  el.innerHTML='<i aria-hidden="true"></i>'+locs.map(l=>{const age=Math.max(0,now-l.last),every=l.interval||iv;
+    return `${locs.length>1?esc(l.name)+': ':''}updated ${age<90?Math.round(age)+' s':fmtDur(age)} ago`+(age<every+10?` · next in about ${Math.max(0,Math.round(every-age))} s`:'');}).join('  ·  ')
+    +` <span title="Checks run every ${iv} s. The page asks for new results every 15 s.">(checks every ${iv} s)</span>`;}
+setInterval(showFresh,1000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-fetchedAt>5000)refresh();});
+window.addEventListener('focus',()=>{if(Date.now()-fetchedAt>10000)refresh();});
 let ticks=0;
-async function refresh(){try{await loadState();render();
+async function refresh(){fetchedAt=Date.now();try{await loadState();render();showFresh();
   // keep an open detail page current, about once a minute, without jumping
   if(openDlg&&++ticks%4===0&&!document.querySelector('#dlgBody tr.exp')&&!document.querySelector('#dlgBody :focus')){
     const top=dlg.scrollTop;histCache={};await (openDlg.kind==='host'?openHost(openDlg.id,true):openService(openDlg.id,true));dlg.scrollTop=top;}
@@ -1364,9 +1382,9 @@ const DEMO=(()=>{
   // per service: Vaultwarden has been down for 14 minutes; Jellyfin had an outage yesterday
   const downNow={vaultwarden:now-14*60},outages={jellyfin:[[now-31*H,now-30.4*H]],truenas:[[now-5.2*86400,now-5.1*86400]],ha:[[now-12*86400,now-11.9*86400]]};
   const isUp=(id,t)=>!(downNow[id]&&t>=downNow[id])&&!(outages[id]||[]).some(([a,b])=>t>=a&&t<b);
-  const svcHist=(id,rng)=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const base=(services.find(s=>s[0]===id.replace('public:',''))||[])[6]*(id.startsWith('public:')?2.5:1)||0;const o={range:rng,bucket:b,t:[],up:[],ms:[]};
+  const svcHist=(id,rng)=>{const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const base=(services.find(s=>s[0]===id.replace('public:',''))||[])[6]*(id.startsWith('public:')?2.5:1)||0;const o={range:rng,bucket:b,t:[],up:[],ms:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const u=isUp(id,t)?1:0;const hour=new Date(t*1000).getHours();o.t.push(t);o.up.push(u);const ms=u?+(base*(1+0.25*Math.sin(t/9000)+(hour>18&&hour<23?0.4:0)+rnd()*0.3)).toFixed(1):null;o.ms.push(ms);(o.ms_max??=[]).push(ms==null?null:+(ms*(1.4+rnd()*1.2)).toFixed(1));}return o;};
-  const hostHist=(id,rng)=>{const h=hosts.find(x=>x[0]===id);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],disk:[],temp:[],watts:[],online:[],ping:[],rx:[],tx:[],rd:[],wr:[],load:[],iowait:[],swap:[],cpu_max:[]};
+  const hostHist=(id,rng)=>{const h=hosts.find(x=>x[0]===id);const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],disk:[],temp:[],watts:[],online:[],ping:[],rx:[],tx:[],rd:[],wr:[],load:[],iowait:[],swap:[],cpu_max:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const age=(now-t)/86400,day=Math.sin((t/86400)*2*Math.PI-1.4);const m=h[3];o.t.push(t);o.online.push(1);
       if(h[2]==='ping'){['cpu','mem','disk','temp','watts','rx','tx','rd','wr','load','iowait','swap','cpu_max'].forEach(k=>o[k].push(null));o.ping.push(+(0.4+rnd()*0.5).toFixed(2));continue;}
       const evening=Math.max(0,Math.sin((new Date(t*1000).getHours()-14)/10*Math.PI)),NB={pve1:4e6,nas:9e6,pi:2e5,ha:4e5}[id];
@@ -1376,7 +1394,7 @@ const DEMO=(()=>{
       o.cpu.push(+cpu.toFixed(1));o.cpu_max.push(+Math.min(100,cpu*(1.6+rnd())).toFixed(1));o.load.push(+(cpu/100*{pve1:12,nas:4,pi:4,ha:4}[id]*(0.8+rnd()*0.4)).toFixed(2));o.mem.push(+(m.mem+3*Math.sin(t/20000)+rnd()*2).toFixed(1));
       o.disk.push(+(m.disk-(id==='nas'?age*0.45:age*0.05)).toFixed(1));o.temp.push(+(m.temp+cpu*0.18+rnd()*1.5).toFixed(1));
       o.watts.push(h[4]==null?null:+(h[4]*(0.85+cpu/250)+rnd()*3).toFixed(1));o.ping.push(null);}return o;};
-  const upsHist=rng=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],load:[],watts:[],charge:[],onbatt:[]};
+  const upsHist=rng=>{const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],load:[],watts:[],charge:[],onbatt:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const w=196+22*Math.sin((t/86400)*2*Math.PI-1.4)+rnd()*10;o.t.push(t);o.watts.push(+w.toFixed(0));o.load.push(+(w/9).toFixed(1));o.charge.push(100);o.onbatt.push(0);}return o;};
   const mem={};const cached=(k,f)=>mem[k]??=f();
   const G=(id,name,type,status,cpu,mem,max)=>({id,name,type,status,cpu_pct:cpu,mem:mem*1e9,maxmem:max*1e9});
@@ -1414,7 +1432,7 @@ const DEMO=(()=>{
   DEMO_EXTRA.ha.updates={packages:6,security:0,names:['docker-ce','containerd.io','curl'],reboot:false,lists_age_h:20};
   DEMO_EXTRA.ha.containers[0].update=true;DEMO_EXTRA.ha.containers[2].update=true;
   const pveG=DEMO_EXTRA.pve1.guests;pveG.forEach(g=>{if(g.status==='running'){g.uptime_s=(3+g.id%9)*86400;g.net_in=Math.round(rnd()*3e5);g.net_out=Math.round(rnd()*1e5);g.cpus=g.type==='vm'?4:2;}g.maxdisk=(g.type==='vm'?64:8)*1e9;g.disk=g.type==='ct'?g.maxdisk*(0.2+rnd()*0.5):null;});
-  const guestHist=(id,rng)=>{const gid=+id.split('|')[1],g=pveG.find(x=>x.id===gid);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],netin:[],netout:[]};
+  const guestHist=(id,rng)=>{const gid=+id.split('|')[1],g=pveG.find(x=>x.id===gid);const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],netin:[],netout:[]};
     if(!g||g.status!=='running')return o;for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){o.t.push(t);o.cpu.push(+(g.cpu_pct*(0.6+rnd()*0.8)).toFixed(1));o.mem.push(g.mem*(0.95+rnd()*0.1));o.netin.push(Math.round(g.net_in*(0.5+rnd())));o.netout.push(Math.round(g.net_out*(0.5+rnd())));}return o;};
   const demoDetail=(type,id,rng)=>{
     const st=DEMO_STATE||{};const ev=(st.events||[]).filter(e=>e.ref===id);

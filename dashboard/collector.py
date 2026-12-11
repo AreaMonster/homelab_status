@@ -47,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 UA = "homelab-dash/1"
 DISCORD_UA = "DiscordBot (https://github.com/AreaMonster/homelab_status, 1)"
-RANGES = {"24h": (86400, 300), "7d": (7 * 86400, 1800), "30d": (30 * 86400, 7200)}
+RANGES = {"1h": (3600, 60), "24h": (86400, 300), "7d": (7 * 86400, 1800), "30d": (30 * 86400, 7200)}
 
 
 def log(*a):
@@ -708,8 +708,7 @@ class Pterodactyl:
         now = time.time()
         if now - self.listed > 600 or not self.servers:
             self.servers, self.listed = self._list()[:80], now
-        out = []
-        for a in self.servers:
+        def one(a):
             allocs = [x.get("attributes") or {} for x in ((a.get("relationships") or {}).get("allocations") or {}).get("data") or []]
             main = next((x for x in allocs if x.get("is_default")), allocs[0] if allocs else {})
             srv = {"id": str(a.get("identifier") or "")[:20], "uuid": str(a.get("uuid") or "")[:40], "name": str(a.get("name") or "")[:80],
@@ -725,7 +724,9 @@ class Pterodactyl:
                            uptime=(_num(res.get("uptime")) or 0) / 1000)
             except Exception:  # noqa: BLE001  one server (installing, node down) shouldn't hide the rest
                 srv["state"] = "unknown"
-            out.append(srv)
+            return srv
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            out = list(ex.map(one, self.servers))
         return {"panel": self.link, "servers": out}
 
 
@@ -2131,7 +2132,12 @@ class Monitor:
                 self.tick()
             except Exception as e:  # noqa: BLE001
                 log("check round failed:", repr(e))
-            time.sleep(max(1.0, iv - (time.time() - t0)))
+            took = time.time() - t0
+            if took > iv and time.time() - getattr(self, "_slow_logged", 0) > 3600:
+                self._slow_logged = time.time()
+                log(f"[warning] a check round took {took:.0f} s, longer than the {iv} s interval: "
+                    "a host or service that doesn't answer slows every round (it waits for the timeout)")
+            time.sleep(max(1.0, iv - took))
 
     # ---- probe side: send rounds to the server ----
     def meta_payload(self):

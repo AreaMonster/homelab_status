@@ -241,6 +241,10 @@ Every 6 hours each agent counts the package updates waiting (apt, which covers P
 
 These show on the host card, in the host's details and under "Needs attention" (reboots and security updates), and the weekly Discord report lists them per host. The counts use the package lists from the machine's last `apt update`; most systems refresh them daily on their own.
 
+## How fresh the data is
+
+Each place runs its checks every `interval` seconds (60 by default, in config.toml), and the page asks for new results every 15 seconds and right away when you come back to the tab. The line under the headline says when each place last reported. Pick **1 hour** for charts with one point per minute; the longer ranges average over 5 minutes or more, so they move slowly. For faster updates set `interval = 30` (or lower) in the probe's config.toml. If a round takes longer than the interval, usually because something doesn't answer and the check waits for its timeout, the log says so.
+
 ## Proxmox backups
 
 The proxmox agent reads the backups on the node's backup storages (local, NFS, Proxmox Backup Server…) every 30 minutes, plus your backup jobs and how the last runs went. It only reads.
