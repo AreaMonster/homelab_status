@@ -176,6 +176,13 @@ Click **Add or edit checks** at the top of the dashboard to add, change or remov
 - **config.toml still works.** Anything listed there shows in the editor marked "config file", and you change it in the file.
 - **Editing is only on when the page has a password.** That's the default on a VPS. At home without a password, set `allow_edit = true` under `[general]` if only your LAN can reach the page.
 
+## Arrange the page
+
+- **Customize** (next to "Add or edit checks") lets you drag tiles and host cards into the order you want, or move them with the arrow buttons. Groups move with ↑ ↓. The order is saved on the server (`data/layout.json`), so it's the same on every device.
+- **Pause alerts** for a service or host during maintenance, for an hour up to a week, from the same Customize view. The tile shows until when. Alerts still show in the log, marked as not sent.
+- **Needs attention** at the top lists everything that's down, offline, too full or too hot, with a button that jumps to it.
+- **Search** with the box at the top, or press `/`. Click a group name to fold it away; that's remembered per browser.
+
 ## Discord DMs
 
 The dashboard can DM you from your own Discord bot. It takes about five minutes.

@@ -163,6 +163,34 @@ dialog .hd>button{flex:none}
 .pub svg{width:13px;height:13px;flex:none}
 .pub b{color:var(--ink);font-weight:600}
 .pub span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search{min-height:44px;width:min(240px,60vw);padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:15px Inter,system-ui,sans-serif}
+.search::placeholder{color:#8a7894}
+button[aria-pressed=true].tog{background:var(--rose);border-color:var(--rose);color:#1a0f1f;font-weight:600}
+.grph{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 8px}
+.grpbtn{background:none;border:0;padding:0 4px 0 0;min-height:36px;display:inline-flex;align-items:center;gap:8px;color:var(--mute);font-size:14px;font-weight:500}
+.grpbtn:hover{color:var(--ink)}
+.grpbtn svg{width:12px;height:12px;transition:transform .15s}
+.grpbtn[aria-expanded=false] svg{transform:rotate(-90deg)}
+.grpbtn small{font-weight:400}
+.grpbtn small.bad{color:var(--rose)}
+.arr{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.arr button{min-width:40px}
+.arr select{font:14px Inter,system-ui,sans-serif;min-height:36px;padding:0 8px;border-radius:10px;border:1px solid var(--line);background:#150b19;color:var(--ink)}
+.customizing [data-id][draggable=true]{cursor:grab;outline:1px dashed var(--dusk);outline-offset:2px}
+.customizing [data-id].dragging{opacity:.45}
+.grip{display:none;color:var(--mute);font-size:13px}
+.customizing .grip{display:inline}
+.paused{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--warn)}
+.paused svg{width:13px;height:13px;flex:none}
+.flash{animation:flash 1.6s ease-out}
+@keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--rose)}100%{box-shadow:0 0 0 0 transparent}}
+.attn{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.attn li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--crit);border-radius:10px;padding:8px 10px 8px 12px}
+.attn li.w{border-left-color:var(--warn)}
+.attn li svg{width:16px;height:16px}
+.attn small{display:block;color:var(--mute);font-size:13px}
+#attnSec{margin-top:8px}
+@media(prefers-reduced-motion:reduce){.flash{animation:none}.grpbtn svg{transition:none}}
 .scanbar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-top:14px}
 .scanbar label{flex:1 1 240px}
 .mlist li.sub{padding-left:22px}
@@ -184,6 +212,8 @@ dialog .hd>button{flex:none}
       <p class="sub" id="headline">Loading…</p>
     </div>
     <div class="topr">
+      <input type="search" class="search" id="q" placeholder="Search  ( / )" aria-label="Search services and hosts">
+      <button id="customBtn" class="tog" aria-pressed="false" hidden>Customize</button>
       <button id="editBtn" hidden>Add or edit checks</button>
       <div class="seg rng" role="group" aria-label="Time range" id="range">
         <button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
@@ -196,6 +226,10 @@ dialog .hd>button{flex:none}
 </div></header>
 
 <main class="band"><div class="wrap">
+  <section id="attnSec" hidden>
+    <div class="sechead"><h2>Needs attention</h2><p id="attnNote"></p></div>
+    <ul class="attn" id="attn"></ul>
+  </section>
   <section id="svcSec" style="margin-top:8px">
     <div class="sechead"><h2>Services</h2><p id="svcNote"></p></div>
     <div id="services"></div>
@@ -361,6 +395,9 @@ function stripTip(el){
 
 // ---------- render ----------
 function render(){
+  if(dragEl)return;   // don't rebuild the page under a drag
+  document.body.classList.toggle('customizing',custom);
+  $('#customBtn').hidden=!(full.can_edit&&!demo);
   renderLocs();
   state=loc?{...full,services:full.services.filter(x=>x.location===loc),hosts:full.hosts.filter(x=>x.location===loc),ups:full.ups.filter(x=>x.location===loc)}:full;
   const S=state,svcs=S.services,down=svcs.filter(isDown),hosts=S.hosts.filter(h=>h.kind!=='none');
@@ -382,7 +419,7 @@ function render(){
     [watts?Math.round(watts)+' W':'–',S.ups.length?'power draw at the UPS':'power from smart plugs'],
     [worstDisk>=0?Math.round(worstDisk)+'%':'–','fullest disk'],
   ].map(([b,s,c])=>`<div class="stat ${c||''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
-  renderServices();renderHosts();renderUps();renderEvents();
+  renderAttn();renderServices();renderHosts();renderUps();renderEvents();
   $('#foot').textContent=(demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.';
 }
 // one button per place (this server, each probe): shows whether it's reporting, and filters the page
@@ -401,34 +438,50 @@ const safeUrl=u=>/^https?:\/\//i.test(u||'')?u:'';
 const staleTxt=x=>`No data: ${x.location||'the probe'} stopped reporting`;
 const canEdit=x=>full.can_edit&&!demo&&x.ui;
 const isDown=s=>!s.stale&&(s.up===false||s.public?.up===false);
+const ICON_MUTE='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a4 4 0 0 0-4 4v2.5L2.5 11h11L12 8.5V6a4 4 0 0 0-4-4zM6.5 12.5a1.5 1.5 0 0 0 3 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 2l12 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const pausedHTML=x=>x.muted_until?`<div class="paused">${ICON_MUTE}Alerts paused until ${esc(fmtTime(x.muted_until,x.muted_until-nowS()>20*3600))}</div>`:'';
+const CHEV='<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+let custom=false,dragEl=null,q='',collapsed=new Set();
+try{collapsed=new Set(JSON.parse(localStorage.getItem('homelab-dash-collapsed')||'[]'));}catch(_){}
+const byLayout=(items,kind)=>{const L=full.layout?.[kind]||[],m=new Map(L.map((id,i)=>[id,i]));return items.map((x,i)=>[x,m.has(x.id)?m.get(x.id):1e6+i]).sort((a,b)=>a[1]-b[1]).map(a=>a[0]);};
+const groupNames=items=>{const names=[...new Set(items.map(s=>s.group||''))],L=full.layout?.groups||[];
+  return names.sort((a,b)=>{const ia=L.indexOf(a),ib=L.indexOf(b);if(ia>=0||ib>=0)return(ia<0?1e6:ia)-(ib<0?1e6:ib);return(a===''?1:0)-(b===''?1:0)||a.localeCompare(b);});};
+const matchQ=x=>!q||[x.name,x.group,x.target,x.host_name,x.location,x.kind,x.data?.hostname,x.public?.url].filter(Boolean).join(' ').toLowerCase().includes(q);
+const muteSel=x=>{const opts=[[0,'Alerts on'],[1,'Pause 1 hour'],[8,'Pause 8 hours'],[24,'Pause 1 day'],[168,'Pause 1 week']];
+  return `<select data-mute="${esc(x.id)}" aria-label="Alerts for ${esc(x.name)}">${x.muted_until?`<option value="" selected>Paused until ${esc(fmtTime(x.muted_until,true))}</option>`:''}${opts.map(([h,l])=>`<option value="${h}"${!x.muted_until&&!h?' selected':''}>${l}</option>`).join('')}</select>`;};
+const arrHTML=x=>`<div class="arr"><button class="sm" data-move="-1" aria-label="Move ${esc(x.name)} earlier">←</button><button class="sm" data-move="1" aria-label="Move ${esc(x.name)} later">→</button>${muteSel(x)}</div>`;
 
 const rangeName=()=>({'24h':'24 hours','7d':'7 days','30d':'30 days'})[range];
 
 function renderServices(){
-  const S=state,groups={};
-  for(const s of S.services)(groups[s.group||'']??=[]).push(s);
-  const names=Object.keys(groups).sort((a,b)=>(a===''?1:0)-(b===''?1:0)||a.localeCompare(b));
+  const S=state,groups={},shown=byLayout(S.services,'services').filter(matchQ);
+  for(const s of shown)(groups[s.group||'']??=[]).push(s);
+  const names=groupNames(shown);
   const tile=s=>{
     const st=s.stale?pill('unk','No data'):s.up===false?pill('down','Down'):s.public?.up===false?pill('down','Public down'):s.up===true?pill('up','Up'):pill('unk','Waiting');
     const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
     const nm=safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.name)}</a>`:esc(s.name);
     const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
-    return `<article class="tile ${isDown(s)?'down':''}">
+    return `<article class="tile ${isDown(s)?'down':''}" data-id="${esc(s.id)}"${custom?' draggable="true"':''}>
       <div class="hd"><div><h3>${nm}</h3><div class="where" title="${esc(where)}">${locTag(s)}${esc(where)}</div></div>${st}</div>
       <div class="nums"><span><b>${esc(fmtMs(s.ms).replace(' ms',''))}</b>ms</span><span><b>${esc(fmtUp(s.uptime[range]))}</b>up, ${esc(rangeName())}</span></div>
-      ${pubRow}
+      ${pubRow}${pausedHTML(s)}
       ${stripHTML(s.hours.map(h=>({...h,b:3600})))}
       <div class="stripax"><span>24 h ago</span><span>now</span></div>
-      <div class="ft">${s.stale?`<span class="empty" style="font-size:13px">${esc(staleTxt(s))}</span>`:s.up===false?`<span class="err">${esc(s.err||'No response')} · since ${esc(fmtTime(s.since))}</span>`:`<span class="empty" style="font-size:13px">${s.since?(s.up?'Up':'Down')+' for '+esc(fmtDur(nowS()-s.since)):''}</span>`}
-      <span>${canEdit(s)?`<button class="sm ghost" data-edit="services|${esc(s.id)}">Edit</button>`:''}<button class="sm ghost" data-hist="${esc(s.id)}">History</button></span></div></article>`;};
-  $('#services').innerHTML=S.services.length?names.map(g=>(names.length>1||g?`<h3 class="grp">${esc(g||'Other')}</h3>`:'')+`<div class="tiles">${groups[g].map(tile).join('')}</div>`).join(''):`<p class="empty">No services yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[services]] to config.toml, or import them from the planner.'}</p>`;
-  $('#svcNote').textContent='Click a name to open the service. Each bar segment is one hour.';
+      ${custom?arrHTML(s):`<div class="ft">${s.stale?`<span class="empty" style="font-size:13px">${esc(staleTxt(s))}</span>`:s.up===false?`<span class="err">${esc(s.err||'No response')} · since ${esc(fmtTime(s.since))}</span>`:`<span class="empty" style="font-size:13px">${s.since?(s.up?'Up':'Down')+' for '+esc(fmtDur(nowS()-s.since)):''}</span>`}
+      <span>${canEdit(s)?`<button class="sm ghost" data-edit="services|${esc(s.id)}">Edit</button>`:''}<button class="sm ghost" data-hist="${esc(s.id)}">History</button></span></div>`}</article>`;};
+  const head=g=>{const n=groups[g].length,dn=groups[g].filter(isDown).length,open=q||!collapsed.has(g);
+    return `<div class="grph"><h3 style="margin:0"><button class="grpbtn" data-grp="${esc(g)}" aria-expanded="${open}">${CHEV}${esc(g||'Other')} <small class="${dn?'bad':''}">${n}${dn?` · ${dn} down`:''}</small></button></h3>${custom&&names.length>1?`<span class="arr"><button class="sm" data-gmove="-1" data-g="${esc(g)}" aria-label="Move group ${esc(g||'Other')} up">↑</button><button class="sm" data-gmove="1" data-g="${esc(g)}" aria-label="Move group ${esc(g||'Other')} down">↓</button></span>`:''}</div>`;};
+  $('#services').innerHTML=!S.services.length?'':!shown.length?'<p class="empty">No services match your search.</p>':names.map(g=>(names.length>1||g?head(g):'')+`<div class="tiles" data-cont="services"${!q&&collapsed.has(g)&&(names.length>1||g)?' hidden':''}>${groups[g].map(tile).join('')}</div>`).join('');
+  if(!S.services.length)$('#services').innerHTML=`<p class="empty">No services yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[services]] to config.toml, or import them from the planner.'}</p>`;
+  $('#svcNote').textContent=custom?'Drag tiles, or use the arrows, to reorder. Groups move with ↑ ↓.':'Click a name to open the service. Each bar segment is one hour.';
 }
 
 function meter(label,pct,warn,valTxt){const k=sev(pct,warn);return `<div class="mt"><span>${esc(label)}</span><span class="track" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct??0}"><i class="${k}" style="width:${Math.min(100,pct||0)}%"></i></span><span class="v">${k==='c'?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}${esc(valTxt)}</span></div>`;}
 function renderHosts(){
   const box=$('#hosts');const keep={};for(const c of box.querySelectorAll('[data-chart]'))keep[c.dataset.chart]=c;
-  box.innerHTML=state.hosts.map(h=>{
+  const hs=byLayout(state.hosts,'hosts').filter(matchQ);
+  box.innerHTML=hs.map(h=>{
     const d=h.data||{},disks=d.disks||[],worst=disks.filter(x=>!x.alloc).reduce((a,x)=>!a||(x.pct||0)>(a.pct||0)?x:a,null);
     const st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
     const nm=safeUrl(h.link)?`<a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener" style="color:var(--ink)">${esc(h.name)}</a>`:esc(h.name);
@@ -436,8 +489,9 @@ function renderHosts(){
     const kindTxt=prof||{agent:'agent',exporter:'node_exporter',local:'this machine',ping:'ping only',none:'power only'}[h.kind];
     const meta=[kindTxt,d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.stale?staleTxt(h):h.online===false?h.err||'no answer':''].filter(Boolean).join(' · ');
     const rich=['agent','exporter','local'].includes(h.kind);
-    return `<article class="card ${h.online===false?'off':''}">
-      <div class="hd"><div><h3>${nm}</h3><div class="meta">${locTag(h)}${esc(meta)}</div></div>${st}</div>
+    return `<article class="card ${h.online===false?'off':''}" data-id="${esc(h.id)}"${custom?' draggable="true"':''}>
+      <div class="hd"><div><h3>${nm}</h3><div class="meta">${locTag(h)}${esc(meta)}</div>${pausedHTML(h)}</div>${st}</div>
+      ${custom?`<div style="margin-bottom:12px">${arrHTML(h)}</div>`:''}
       ${rich&&h.online!==false?`<div class="meters">
         ${meter('CPU',d.cpu_pct,90,fmtPct(d.cpu_pct))}
         ${meter('Memory',d.mem_pct,95,d.mem_total?`${fmtGB(d.mem_used).replace(/ [GT]B$/,'')} / ${fmtGB(d.mem_total)}`:fmtPct(d.mem_pct))}
@@ -455,9 +509,10 @@ function renderHosts(){
       <div class="chart" data-chart="${esc(h.id)}|pct"></div>
       <div class="chart" data-chart="${esc(h.id)}|temp" hidden></div>
       <div class="chart" data-chart="${esc(h.id)}|watts" hidden></div>
-      ${canEdit(h)?`<div class="ft"><button class="sm ghost" data-edit="hosts|${esc(h.id)}">Edit</button></div>`:''}
-    </article>`;}).join('')||`<p class="empty">No hosts yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[hosts]] to config.toml.'}</p>`;
-  $('#hostNote').textContent='Charts show the selected range. Hover or use arrow keys for exact values.';
+      ${canEdit(h)&&!custom?`<div class="ft"><button class="sm ghost" data-edit="hosts|${esc(h.id)}">Edit</button></div>`:''}
+    </article>`;}).join('')||(state.hosts.length?'<p class="empty">No hosts match your search.</p>':`<p class="empty">No hosts yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[hosts]] to config.toml.'}</p>`);
+  $('#hostNote').textContent=custom?'Drag cards, or use the arrows, to reorder.':'Charts show the selected range. Hover or use arrow keys for exact values.';
+  box.dataset.cont='hosts';
   // reuse already-drawn charts so a refresh doesn't flash
   for(const c of box.querySelectorAll('[data-chart]'))if(keep[c.dataset.chart]&&keep[c.dataset.chart]._range===range){c.replaceWith(keep[c.dataset.chart]);}
   drawHostCharts();
@@ -534,6 +589,74 @@ async function openHistory(id){
 $('#dlgClose').onclick=()=>$('#svcDlg').close();
 $('#svcDlg').addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-hist]');if(b)openHistory(b.dataset.hist);});
+
+// ---------- needs attention: everything that's wrong, in one list at the top ----------
+function renderAttn(){
+  const S=state,rows=[];
+  for(const l of (full.locations||[]))if(l.kind==='probe'&&l.last&&!l.ok&&(!loc||loc===l.name))rows.push({c:'c',name:l.name,sub:`Stopped reporting ${fmtDur(nowS()-l.last)} ago. Its items show "No data".`});
+  for(const x of S.services){if(x.stale)continue;
+    if(x.up===false)rows.push({c:'c',x,sub:`${x.err||'No response'} · down since ${fmtTime(x.since,nowS()-x.since>20*3600)}`});
+    if(x.public?.up===false)rows.push({c:'c',x,sub:`Public URL ${x.public.url.replace(/^https?:\/\//,'')}: ${x.public.err||'no response'}`});}
+  for(const h of S.hosts){if(h.stale)continue;const d=h.data||{};
+    if(h.online===false&&h.kind!=='none'){rows.push({c:'c',x:h,sub:`Offline: ${h.err||'no answer'}`});continue;}
+    for(const k of (d.disks||[]).filter(k=>!k.alloc&&k.pct>=h.disk_warn))rows.push({c:'w',x:h,sub:`${k.mount} is ${Math.round(k.pct)}% full`});
+    if(d.temp_c!=null&&d.temp_c>=h.temp_warn)rows.push({c:'w',x:h,sub:`CPU at ${Math.round(d.temp_c)} °C`});
+    for(const it of (d.health||[]).filter(i=>i.ok===false))rows.push({c:'w',x:h,sub:`${it.name}: ${it.detail||'needs a look'}`});}
+  $('#attnSec').hidden=!rows.length;
+  $('#attnNote').textContent=rows.length?`${rows.length} thing${rows.length>1?'s':''} to look at.`:'';
+  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:''}</li>`).join('');
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-goto]');if(!b)return;
+  const el=document.querySelector(`[data-id="${CSS.escape(b.dataset.goto)}"]`);if(!el)return;
+  const cont=el.closest('[data-cont]');if(cont?.hidden){const g=cont.previousElementSibling?.querySelector('[data-grp]')?.dataset.grp;if(g!=null){collapsed.delete(g);saveCollapsed();render();return b.click();}}
+  el.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'center'});
+  el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');});
+
+// ---------- search ----------
+$('#q').addEventListener('input',e=>{q=e.target.value.trim().toLowerCase();renderServices();renderHosts();});
+document.addEventListener('keydown',e=>{if(e.key==='/'&&!e.target.closest('input,textarea,select')&&!document.querySelector('dialog[open]')){e.preventDefault();$('#q').focus();}
+  if(e.key==='Escape'&&e.target.id==='q'&&q){e.target.value='';q='';renderServices();renderHosts();}});
+
+// ---------- collapsible groups ----------
+const saveCollapsed=()=>{try{localStorage.setItem('homelab-dash-collapsed',JSON.stringify([...collapsed]));}catch(_){}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-grp]');if(!b)return;const g=b.dataset.grp;
+  collapsed.has(g)?collapsed.delete(g):collapsed.add(g);saveCollapsed();renderServices();
+  document.querySelector(`[data-grp="${CSS.escape(g)}"]`)?.focus();});
+
+// ---------- customize: reorder (drag or arrows) and pause alerts ----------
+$('#customBtn').onclick=()=>{custom=!custom;$('#customBtn').setAttribute('aria-pressed',custom);$('#customBtn').textContent=custom?'Done':'Customize';render();};
+async function saveLayout(body){try{await mgPost({op:'order',...body});}catch(err){$('#headline').textContent='Could not save the order: '+err.message;}}
+function orderFromDom(kind){
+  const all=byLayout(full[kind],kind).map(x=>x.id);
+  for(const c of document.querySelectorAll(`[data-cont="${kind}"]`)){
+    const dom=[...c.querySelectorAll(':scope>[data-id]')].map(x=>x.dataset.id),set=new Set(dom);
+    all.map((id,i)=>set.has(id)?i:-1).filter(i=>i>=0).forEach((slot,k)=>{all[slot]=dom[k];});
+  }
+  full.layout={...(full.layout||{}),[kind]:all};
+  saveLayout({[kind]:all});
+}
+document.addEventListener('dragstart',e=>{if(!custom)return;const t=e.target.closest?.('[data-id][draggable=true]');if(!t)return;
+  dragEl=t;t.classList.add('dragging');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',t.dataset.id);});
+document.addEventListener('dragover',e=>{if(!dragEl)return;const c=e.target.closest('[data-cont]');if(!c||c!==dragEl.parentElement)return;
+  e.preventDefault();const t=e.target.closest('[data-id]');if(!t||t===dragEl||t.parentElement!==c)return;
+  const r=t.getBoundingClientRect(),after=e.clientY>r.bottom-8||(e.clientY>=r.top&&e.clientX>r.left+r.width/2);
+  c.insertBefore(dragEl,after?t.nextSibling:t);});
+document.addEventListener('drop',e=>{if(dragEl)e.preventDefault();});
+document.addEventListener('dragend',()=>{if(!dragEl)return;const kind=dragEl.parentElement.dataset.cont;dragEl.classList.remove('dragging');dragEl=null;orderFromDom(kind);render();});
+document.addEventListener('click',e=>{
+  const mv=e.target.closest('[data-move]');
+  if(mv){const el=mv.closest('[data-id]'),c=el.parentElement,dir=+mv.dataset.move,sib=dir<0?el.previousElementSibling:el.nextElementSibling;
+    if(!sib||!sib.dataset.id)return;dir<0?c.insertBefore(el,sib):c.insertBefore(sib,el);
+    const id=el.dataset.id;orderFromDom(c.dataset.cont);render();
+    document.querySelector(`[data-id="${CSS.escape(id)}"] [data-move="${dir}"]`)?.focus();return;}
+  const gm=e.target.closest('[data-gmove]');
+  if(gm){const names=groupNames(full.services),i=names.indexOf(gm.dataset.g),j=i+(+gm.dataset.gmove);if(i<0||j<0||j>=names.length)return;
+    [names[i],names[j]]=[names[j],names[i]];full.layout={...(full.layout||{}),groups:names};saveLayout({groups:names});render();
+    document.querySelector(`[data-gmove="${gm.dataset.gmove}"][data-g="${CSS.escape(gm.dataset.g)}"]`)?.focus();}
+});
+document.addEventListener('change',async e=>{const sel=e.target.closest('[data-mute]');if(!sel||sel.value==='')return;
+  try{await mgPost({op:'mute',id:sel.dataset.mute,hours:+sel.value});}catch(err){$('#headline').textContent='Could not change alerts: '+err.message;}
+  await refresh();document.querySelector(`[data-mute="${CSS.escape(sel.dataset.mute)}"]`)?.focus();});
 
 // ---------- adding and editing hosts and services ----------
 // Items added here live on the server (data/managed.json). Ones checked from home

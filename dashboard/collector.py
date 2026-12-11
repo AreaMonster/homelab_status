@@ -652,6 +652,8 @@ def read_ups(u):
 # --------------------------------------------------------------------------
 
 class Alerter:
+    muted = None   # set by the Monitor: ref -> True while alerts for it are paused
+
     def __init__(self, cfg, store):
         self.a = cfg["alerts"]
         self.store = store
@@ -674,10 +676,13 @@ class Alerter:
         return out
 
     def send(self, level, ref, title, body, record=True):
+        paused = bool(self.muted and self.muted(ref))
+        if paused:
+            body += " Not sent: alerts are paused for this."
         if record:
             self.store.write("INSERT INTO events VALUES (?,?,?,?,?)", [(int(time.time()), level, ref, title, body)])
         log(f"[{level}] {title} - {body}")
-        if self.quiet:
+        if self.quiet or paused:
             return
         threading.Thread(target=self._send_all, args=(level, title, body), daemon=True).start()
 
@@ -1091,6 +1096,17 @@ class Monitor:
         self._disc_pending = None   # probe: scan news to send with the next report
         self._scan_seen = None
         self.nets = local_networks()
+        self._layout_file = os.path.join(cfg["general"]["data_dir"], "layout.json")
+        self.layout = {"groups": [], "services": [], "hosts": [], "mute": {}}
+        try:
+            with open(self._layout_file) as f:
+                lay = json.load(f)
+            for k in ("groups", "services", "hosts"):
+                self.layout[k] = [str(x) for x in lay.get(k) or []][:2000]
+            self.layout["mute"] = {str(k): int(v) for k, v in (lay.get("mute") or {}).items() if _num(v)}
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        self.alerter.muted = self.is_muted
         self._managed_file = os.path.join(cfg["general"]["data_dir"], "managed.json")
         self.managed = {"rev": "", "hosts": [], "services": []}
         self._load_managed()
@@ -1251,6 +1267,20 @@ class Monitor:
                 m["location"], m["source"] = p["label"], name
                 self.items[kind][m["id"]] = m
 
+    def is_muted(self, ref):
+        ref = str(ref or "")
+        if ref.startswith("public:"):
+            ref = ref[7:]
+        return self.layout["mute"].get(ref, 0) > time.time()
+
+    def _save_layout(self):
+        now = time.time()
+        self.layout["mute"] = {k: v for k, v in self.layout["mute"].items() if v > now}
+        tmp = self._layout_file + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.layout, f)
+        os.replace(tmp, self._layout_file)
+
     def manage_info(self):
         """What the page's editor needs: places, their hosts, and the page-added items."""
         with self.lock:
@@ -1274,6 +1304,27 @@ class Monitor:
     def manage(self, req):
         """Save or delete one page item. Returns a reply for the page; raises ValueError for the person."""
         op, kind = req.get("op"), req.get("kind")
+        if op == "order":
+            with self.lock:
+                for k in ("groups", "services", "hosts"):
+                    v = req.get(k)
+                    if isinstance(v, list):
+                        self.layout[k] = [str(x)[:200] for x in v[:2000]]
+                self._save_layout()
+            return {"ok": True}
+        if op == "mute":
+            ident, hours = str(req.get("id") or ""), _num(req.get("hours"))
+            with self.lock:
+                if not any(ident in self.items[k] for k in KINDS):
+                    raise ValueError("That item isn't there any more. Reload the page.")
+                if hours is None or not 0 <= hours <= 24 * 30:
+                    raise ValueError("Pick how long to pause alerts.")
+                if hours:
+                    self.layout["mute"][ident] = int(time.time() + hours * 3600)
+                else:
+                    self.layout["mute"].pop(ident, None)
+                self._save_layout()
+                return {"ok": True, "until": self.layout["mute"].get(ident)}
         if op == "scan":
             site = str(req.get("site") or "")
             if site and site not in self.probes:
@@ -1814,7 +1865,7 @@ class Monitor:
                 "host_name": h["name"] if h else None, "location": s["location"], "stale": stale,
                 "up": st.get("up"), "ms": round(st["ms"], 1) if st.get("ms") is not None else None,
                 "err": st.get("err", ""), "since": st.get("since"), "checked": st.get("checked"),
-                "uptime": up, "hours": hours, "ui": bool(s.get("ui")),
+                "uptime": up, "hours": hours, "ui": bool(s.get("ui")), "muted_until": self._mute_until(s["id"]),
             })
         for x in out_s:
             x["public"] = pub.get(x["id"])
@@ -1829,7 +1880,7 @@ class Monitor:
                 "since": st.get("since"), "err": st.get("err", ""), "data": st.get("data") or {},
                 "watts": st.get("watts"), "ping": st.get("ping"), "checked": st.get("checked"),
                 "disk_warn": h["disk_warn"], "temp_warn": h["temp_warn"], "drive_temp_warn": h.get("drive_temp_warn", 55),
-                "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")),
+                "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")), "muted_until": self._mute_until(h["id"]),
             })
         out_u = []
         for u in self.items["ups"].values():
@@ -1848,7 +1899,12 @@ class Monitor:
         return {"title": self.cfg["general"]["title"], "now": now, "interval": self.cfg["general"]["interval"],
                 "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
-                "can_edit": self.can_edit}
+                "can_edit": self.can_edit,
+                "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
+
+    def _mute_until(self, ident):
+        v = self.layout["mute"].get(ident, 0)
+        return v if v > time.time() else None
 
     def history(self, kind, ident, rng):
         span, b = RANGES.get(rng, RANGES["24h"])
