@@ -110,6 +110,8 @@ def load_config(path):
         if not pt.get("url") or not pt.get("api_key"):
             raise SystemExit("config: [pterodactyl] needs url and api_key (a Client API key from the panel)")
         pt["url"] = _clean_url(pt["url"], "Pterodactyl panel url").rstrip("/")
+        if pt.get("link"):
+            pt["link"] = _clean_url(pt["link"], "Pterodactyl link").rstrip("/")
     a = cfg.setdefault("alerts", {})
     a.setdefault("weekly_report", True)
     a.setdefault("report_day", "monday")
@@ -665,6 +667,7 @@ class Pterodactyl:
 
     def __init__(self, cfg):
         self.url, self.key = cfg["url"], cfg["api_key"]
+        self.link = cfg.get("link") or self.url   # where your browser opens the panel
         self.servers, self.listed = [], 0
 
     def _get(self, path):
@@ -716,7 +719,7 @@ class Pterodactyl:
             except Exception:  # noqa: BLE001  one server (installing, node down) shouldn't hide the rest
                 srv["state"] = "unknown"
             out.append(srv)
-        return {"panel": self.url, "servers": out}
+        return {"panel": self.link, "servers": out}
 
 
 def _clean_ptero(d):

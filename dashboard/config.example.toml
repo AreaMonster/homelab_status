@@ -87,6 +87,8 @@ drive_temp_warn = 55         # °C that triggers a drive temperature alert (bare
 # [pterodactyl]
 # url = "https://panel.example.net"
 # api_key = "ptlc_..."
+# link = "https://panel.yourdomain.com"   optional: address for the panel links in the page,
+#                                          if url is a local address your browser can't fully use
 
 # Which agent version to install on each machine (sudo sh install.sh <version>):
 #   proxmox    a Proxmox node: also lists its VMs and containers, storage, quorum

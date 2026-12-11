@@ -227,7 +227,10 @@ Wings names its containers by a long ID, so on its own the dashboard can only sh
    [pterodactyl]
    url = "https://panel.example.net"
    api_key = "ptlc_..."
+   # link = "https://panel.yourdomain.com"   # optional, see below
    ```
+
+   If the probe talks to the Panel by its local address but the console only works on its public one, set `link` to the public address: the API calls use `url`, the "panel" links in the page use `link`.
 3. Restart it with `docker compose up -d`.
 
 The key stays on that machine; only names, states and addresses are passed on. Container alerts then name the game server ("game server Survival SMP stopped"). In the node's details, **+ Add as service** on a game server creates a Minecraft check for its address and port, linked to the container, so you also get player counts.
