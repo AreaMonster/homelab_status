@@ -105,6 +105,11 @@ def load_config(path):
             raise SystemExit("config: mode = \"probe\" needs a [probe] section with server, name and token")
 
     g.setdefault("timezone", os.environ.get("TZ") or "UTC")
+    pt = cfg.get("pterodactyl")
+    if pt is not None:
+        if not pt.get("url") or not pt.get("api_key"):
+            raise SystemExit("config: [pterodactyl] needs url and api_key (a Client API key from the panel)")
+        pt["url"] = _clean_url(pt["url"], "Pterodactyl panel url").rstrip("/")
     a = cfg.setdefault("alerts", {})
     a.setdefault("weekly_report", True)
     a.setdefault("report_day", "monday")
@@ -652,6 +657,82 @@ def check_minecraft(s):
             "version": str((st.get("version") or {}).get("name") or "")[:40],
             "motd": re.sub(r"\s+", " ", _mc_text(st.get("description"))).strip()[:120]}
     return True, ms, "", info
+
+
+class Pterodactyl:
+    """Reads game servers from a Pterodactyl panel with a Client API key (read only).
+    The server list is refreshed every 10 minutes, live usage every round."""
+
+    def __init__(self, cfg):
+        self.url, self.key = cfg["url"], cfg["api_key"]
+        self.servers, self.listed = [], 0
+
+    def _get(self, path):
+        req = urllib.request.Request(self.url + path, headers={
+            "Authorization": f"Bearer {self.key}", "Accept": "Application/vnd.pterodactyl.v1+json", "User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=10, context=_ssl_ctx(True)) as r:
+            return json.loads(r.read(4 << 20))
+
+    def _list(self):
+        out = []
+        for typ in ("?type=admin-all&", "?"):
+            try:
+                page = 1
+                while page <= 5:
+                    d = self._get(f"/api/client{typ}per_page=100&page={page}")
+                    out += [x.get("attributes") or {} for x in d.get("data") or []]
+                    if page >= ((d.get("meta") or {}).get("pagination") or {}).get("total_pages", 1):
+                        break
+                    page += 1
+                if out or not typ.startswith("?type"):
+                    return out
+                # a non-admin key gets an empty list for admin-all: ask for its own servers
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403) and typ.startswith("?type"):
+                    out = []
+                    continue   # not an admin key: just the servers this account can see
+                raise
+        return out
+
+    def read(self):
+        now = time.time()
+        if now - self.listed > 600 or not self.servers:
+            self.servers, self.listed = self._list()[:80], now
+        out = []
+        for a in self.servers:
+            allocs = [x.get("attributes") or {} for x in ((a.get("relationships") or {}).get("allocations") or {}).get("data") or []]
+            main = next((x for x in allocs if x.get("is_default")), allocs[0] if allocs else {})
+            srv = {"id": str(a.get("identifier") or "")[:20], "uuid": str(a.get("uuid") or "")[:40], "name": str(a.get("name") or "")[:80],
+                   "node": str(a.get("node") or "")[:60], "suspended": bool(a.get("is_suspended")),
+                   "status": str(a.get("status") or "")[:20],
+                   "limits": {k: _num((a.get("limits") or {}).get(k)) for k in ("memory", "disk", "cpu")},
+                   "ip": str(main.get("ip_alias") or main.get("ip") or "")[:60], "port": int(_num(main.get("port")) or 0) or None}
+            try:
+                r = (self._get(f"/api/client/servers/{srv['id']}/resources").get("attributes") or {})
+                res = r.get("resources") or {}
+                srv.update(state=str(r.get("current_state") or "")[:20], cpu=_num(res.get("cpu_absolute")),
+                           mem=_num(res.get("memory_bytes")), disk=_num(res.get("disk_bytes")),
+                           uptime=(_num(res.get("uptime")) or 0) / 1000)
+            except Exception:  # noqa: BLE001  one server (installing, node down) shouldn't hide the rest
+                srv["state"] = "unknown"
+            out.append(srv)
+        return {"panel": self.url, "servers": out}
+
+
+def _clean_ptero(d):
+    if not isinstance(d, dict):
+        return None
+    if d.get("error"):
+        return {"error": str(d["error"])[:200]}
+    out = {"panel": str(d.get("panel") or "")[:200] if re.match(r"https?://", str(d.get("panel") or "")) else "", "servers": []}
+    for x in (d.get("servers") or [])[:80]:
+        if isinstance(x, dict):
+            out["servers"].append({k: (_num(x.get(k)) if k in ("cpu", "mem", "disk", "uptime", "port") else
+                                       bool(x.get(k)) if k == "suspended" else
+                                       {kk: _num(vv) for kk, vv in (x.get(k) or {}).items()} if k == "limits" and isinstance(x.get(k), dict) else
+                                       str(x.get(k) or "")[:80]) for k in
+                                   ("id", "uuid", "name", "node", "suspended", "status", "limits", "ip", "port", "state", "cpu", "mem", "disk", "uptime")})
+    return out
 
 
 def expand_containers(wanted, cons):
@@ -1327,6 +1408,8 @@ class Monitor:
         self.svc, self.host, self.ups = {}, {}, {}   # gid -> live state
         self.flags = {}       # alert flags, e.g. ("disk", hid, mount) -> True
         self._disk_slot = {}  # host -> last half-hour a disk usage row was stored
+        self.ptero_client = Pterodactyl(cfg["pterodactyl"]) if cfg.get("pterodactyl") else None
+        self.ptero = {}       # source ("" or probe name) -> what its panel reported
         self.guest_prev = {}  # (hid, vmid) -> last seen status
         self.started = int(time.time())
         self.last_tick = None
@@ -1757,6 +1840,27 @@ class Monitor:
         if certs:
             lines.append("**Certificates:**")
             lines += certs[:6]
+        # updates and reboots, as a weekly nudge
+        upd = []
+        for hid, st in self.host.items():
+            m = self.items["hosts"].get(hid)
+            d = st.get("data") or {}
+            if not m or not st.get("online"):
+                continue
+            u = d.get("updates") if isinstance(d.get("updates"), dict) else {}
+            bits = []
+            if _num(u.get("packages")):
+                bits.append(f"{int(u['packages'])} updates" + (f" ({int(u['security'])} security)" if _num(u.get("security")) else ""))
+            if u.get("reboot"):
+                bits.append("needs a reboot")
+            imgs = [c.get("label") or c.get("name") for c in d.get("containers") or [] if isinstance(c, dict) and c.get("update")]
+            if imgs:
+                bits.append(f"{len(imgs)} container image{'s' if len(imgs) > 1 else ''} to update ({', '.join(map(str, imgs[:3]))}{'…' if len(imgs) > 3 else ''})")
+            if bits:
+                upd.append((-(_num(u.get("security")) or 0), f"• {m['name']}: " + ", ".join(bits)))
+        if upd:
+            lines.append("**Updates:**")
+            lines += [x for _, x in sorted(upd)][:8]
         # places
         for name, p in self.probes.items():
             if self.probe_stale(name):
@@ -1845,8 +1949,14 @@ class Monitor:
             if s["check"] == "docker":   # judged from the containers the host's agent just reported
                 hr = host_res.get(s.get("host"))
                 res[s["id"]] = list(check_docker(s, hr[0] if hr else None))
-        return {"ts": int(time.time()), "services": res, "hosts": host_res,
-                "ups": {i: f.result() for i, f in f_ups.items()}}
+        rnd = {"ts": int(time.time()), "services": res, "hosts": host_res,
+               "ups": {i: f.result() for i, f in f_ups.items()}}
+        if self.ptero_client:
+            try:
+                rnd["ptero"] = self.ptero_client.read()
+            except Exception as e:  # noqa: BLE001
+                rnd["ptero"] = {"error": f"Pterodactyl panel: {_short_err(e)}"}
+        return rnd
 
     @staticmethod
     def _safe(fn, item):
@@ -1878,6 +1988,8 @@ class Monitor:
     def ingest(self, rnd, prefix="", live=True):
         """Store one round of results. live=False only records history (late backlog)."""
         ts = int(rnd["ts"])
+        if live and "ptero" in rnd:
+            self.ptero[prefix[:-1]] = _clean_ptero(rnd["ptero"])
         rows = []
         for i, res in rnd.get("services", {}).items():
             meta = self.items["services"].get(prefix + i)
@@ -1939,7 +2051,7 @@ class Monitor:
             self.store.write("INSERT INTO ups VALUES (?,?,?,?,?,?,?)", rows)
 
     def tick(self):
-        has_local = any(self.cfg[k] for k in KINDS) or bool(self.public)
+        has_local = any(self.cfg[k] for k in KINDS) or bool(self.public) or bool(self.ptero_client)
         rnd = self.collect() if has_local else None
         if self.mode == "probe":
             if rnd:
@@ -2230,18 +2342,19 @@ class Monitor:
                     continue
                 cname = str(c["name"])[:60]
                 key = (hid, "docker:" + cname)
+                shown = self._ptero_label(cname)
                 prev, cur = self.guest_prev.get(key), str(c.get("state") or "")
                 self.guest_prev[key] = cur
                 fkey = ("docker", hid, cname)
                 if prev == "running" and cur != "running":
                     why = f"exit code {c.get('exit_code')}" if c.get("exit_code") not in (None, 0) else str(c.get("status") or cur)
-                    self._flag(fkey, True, ("warning", f"🟠 {name}: container {cname} stopped", f"It was running and is now {cur} ({why})."), None, hid)
+                    self._flag(fkey, True, ("warning", f"🟠 {name}: {shown} stopped", f"It was running and is now {cur} ({why})."), None, hid)
                 elif cur == "running" and self.flags.get(fkey):
-                    self._flag(fkey, False, None, (f"✅ {name}: container {cname} is running again", str(c.get("status") or "")), hid)
+                    self._flag(fkey, False, None, (f"✅ {name}: {shown} is running again", str(c.get("status") or "")), hid)
                 hkey = ("dhealth", hid, cname)
                 self._flag(hkey, c.get("health") == "unhealthy" and cur == "running",
-                           ("warning", f"🟠 {name}: container {cname} is unhealthy", "Its health check is failing. " + str(c.get("status") or "")),
-                           (f"✅ {name}: container {cname} is healthy again", str(c.get("status") or "")), hid)
+                           ("warning", f"🟠 {name}: {shown} is unhealthy", "Its health check is failing. " + str(c.get("status") or "")),
+                           (f"✅ {name}: {shown} is healthy again", str(c.get("status") or "")), hid)
 
     def _ups_state(self, u, now, res):
         st = self.ups.setdefault(u["id"], {})
@@ -2312,6 +2425,7 @@ class Monitor:
                 "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")), "muted_until": self._mute_until(h["id"]),
                 "shared": h["id"] in self.layout["public"],
             })
+        self._annotate_ptero(out_h)
         self._link_containers(out_s, out_h)
         out_u = []
         for u in self.items["ups"].values():
@@ -2330,8 +2444,46 @@ class Monitor:
         return {"title": self.cfg["general"]["title"], "now": now, "interval": self.cfg["general"]["interval"],
                 "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
-                "can_edit": self.can_edit,
+                "can_edit": self.can_edit, "pterodactyl": self.ptero_state(),
                 "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
+
+    def _annotate_ptero(self, out_h):
+        """Wings names each container after its server's UUID: show the server's name instead."""
+        by_uuid = {}
+        for src, d in self.ptero.items():
+            for x in (d or {}).get("servers") or []:
+                if x.get("uuid"):
+                    by_uuid[x["uuid"]] = (x, (d or {}).get("panel") or "")
+        if not by_uuid:
+            return
+        for h in out_h:
+            cons = h["data"].get("containers")
+            if not cons:
+                continue
+            new = []
+            for c in cons:
+                hit = by_uuid.get(str(c.get("name")))
+                if hit and isinstance(c, dict):
+                    x, panel = hit
+                    c = {**c, "label": x["name"], "project": "Pterodactyl",
+                         "ptero": {"id": x["id"], "url": f"{panel}/server/{x['id']}" if panel else "", "ip": x.get("ip"),
+                                   "port": x.get("port"), "state": x.get("state"), "limits": x.get("limits")}}
+                new.append(c)
+            h["data"] = {**h["data"], "containers": new}
+
+    def _ptero_label(self, name):
+        for d in self.ptero.values():
+            for x in (d or {}).get("servers") or []:
+                if x.get("uuid") == name:
+                    return f"game server {x['name']}"
+        return f"container {name}"
+
+    def ptero_state(self):
+        out = []
+        for src, d in self.ptero.items():
+            if d:
+                out.append({"source": src, **d})
+        return out
 
     @staticmethod
     def _target_addr(s):
@@ -2373,6 +2525,7 @@ class Monitor:
             out = [{"name": c.get("name"), "state": c.get("state"), "status": c.get("status"),
                     "health": c.get("health") or "", "cpu_pct": c.get("cpu_pct"), "mem": c.get("mem"),
                     "restarts": c.get("restarts"), "image": c.get("image"), "project": c.get("project") or "",
+                    "label": c.get("label") or "", "update": bool(c.get("update")), "ptero": c.get("ptero"),
                     "host": h["id"], "host_name": h["name"], "auto": auto} for c in found]
             out += [{"name": m, "state": "missing", "host": h["id"], "host_name": h["name"], "auto": False} for m in missing]
             if out:

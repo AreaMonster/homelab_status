@@ -45,6 +45,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.environ.get("HOST_ROOT", "").rstrip("/")
@@ -548,6 +549,80 @@ def docker_scan():
     return {"containers": out}
 
 
+def _ver_key(v):
+    return [int(x) if x.isdigit() else x for x in re.split(r"[.\-+~]", v)]
+
+
+def updates_scan():
+    """Pending package updates (counted from the apt lists the system keeps fresh
+    itself) and whether a reboot is needed. Never installs or downloads anything."""
+    out = {}
+    rc, txt = _run(["apt-get", "-s", "-q", "-o", "Debug::NoLocking=1", "-o", "Dir::Cache::pkgcache=",
+                    "-o", "Dir::Cache::srcpkgcache=", "dist-upgrade"], timeout=120)
+    if rc == 0:
+        pk, sec = [], 0
+        for line in txt.splitlines():
+            if line.startswith("Inst "):
+                parts = line.split()
+                pk.append(parts[1])
+                if "security" in line.lower():
+                    sec += 1
+        out["packages"] = len(pk)
+        out["security"] = sec
+        out["names"] = sorted(pk)[:40]
+        try:
+            stamp = max(os.path.getmtime(p) for p in ("/var/lib/apt/lists", "/var/lib/apt/periodic/update-success-stamp")
+                        if os.path.exists(p))
+            out["lists_age_h"] = round((time.time() - stamp) / 3600, 1)
+        except ValueError:
+            pass
+    reasons = []
+    if os.path.exists(_p("/run/reboot-required")) or os.path.exists(_p("/var/run/reboot-required")):
+        pkgs = _read("/run/reboot-required.pkgs").split()
+        reasons.append("updates installed" + (f" ({', '.join(sorted(set(pkgs))[:4])})" if pkgs else ""))
+    running = os.uname().release if not ROOT else _read("/proc/sys/kernel/osrelease").strip()
+    try:
+        kernels = [k for k in os.listdir(_p("/lib/modules")) if os.path.isdir(_p(f"/lib/modules/{k}/kernel"))]
+    except OSError:
+        kernels = []
+    if kernels and running and running in kernels:
+        newest = max(kernels, key=_ver_key)
+        if newest != running and _ver_key(newest) > _ver_key(running):
+            reasons.append(f"newer kernel {newest} installed")
+    out["reboot"] = bool(reasons)
+    if reasons:
+        out["reboot_why"] = "; ".join(reasons)
+    return out
+
+
+def image_updates_scan():
+    """For each image the containers use: is there a newer one under the same tag?
+    Asks the registry through the Docker daemon, about every 6 hours."""
+    sock = os.environ.get("DOCKER_SOCKET") or _p("/var/run/docker.sock")
+    if os.environ.get("AGENT_DOCKER", "1") == "0" or not os.path.exists(sock):
+        return {}
+    try:
+        lst = _docker_get("/containers/json?all=1", sock)
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    out = {}
+    for ref in sorted({c.get("Image", "") for c in lst})[:60]:
+        if not ref or ref.startswith("sha256:") or "@" in ref:
+            continue
+        full = ref if ":" in ref.rsplit("/", 1)[-1] else ref + ":latest"
+        try:
+            local = _docker_get(f"/images/{urllib.parse.quote(full, safe='/:')}/json", sock)
+            digests = {d.split("@", 1)[1] for d in local.get("RepoDigests") or [] if "@" in d}
+            remote = _docker_get(f"/distribution/{urllib.parse.quote(full, safe='/:')}/json", sock)
+            rd = (remote.get("Descriptor") or {}).get("digest")
+            if rd and digests:
+                out[ref] = rd not in digests
+        except (OSError, RuntimeError, ValueError):
+            continue  # private registry, rate limit, offline: just unknown
+        time.sleep(1)
+    return out
+
+
 _GUEST_COUNTERS = {}
 
 
@@ -620,7 +695,9 @@ class Extras:
         self.smart = Background(smart_scan, 600) if profile in ("baremetal", "proxmox") else None
         self.pve = Background(proxmox_scan, 20) if profile == "proxmox" else None
         self.docker = Background(docker_scan, 20)
-        for t in (self.smart, self.pve, self.docker):
+        self.updates = Background(updates_scan, 6 * 3600)
+        self.images = Background(image_updates_scan, 6 * 3600)
+        for t in (self.smart, self.pve, self.docker, self.updates, self.images):
             if t:
                 t.start()
 
@@ -648,6 +725,12 @@ class Extras:
                 data["docker_error"] = dk["error"]
             else:
                 data["containers"] = dk.get("containers", [])
+                imgs = self.images.value if isinstance(self.images.value, dict) else {}
+                for c in data["containers"]:
+                    if c.get("image") in imgs:
+                        c["update"] = imgs[c["image"]]
+        if isinstance(self.updates.value, dict) and "error" not in self.updates.value:
+            data["updates"] = self.updates.value
         data["health"] = health
         if self.profile == "vm":
             data["temp_c"] = None  # a VM's "sensors" are emulated

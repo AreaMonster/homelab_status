@@ -555,8 +555,8 @@ function renderServices(){
     const infoRow=(I.players!=null?`<div class="pub" title="${esc(I.motd||'')}">${ICON.up.replace('var(--good)','var(--dusk)')}<span><b>${I.players}${I.max!=null?' / '+I.max:''}</b> players${I.version?' · '+esc(I.version):''}${I.motd?' · '+esc(I.motd):''}</span></div>`:'')+
       (cd!=null&&cd<30?`<div class="paused" style="${cd<0?'color:var(--rose)':''}">${ICON.warn}${cd<0?'Certificate expired':`Certificate expires in ${Math.max(0,Math.floor(cd))} day${Math.floor(cd)===1?'':'s'}`}</div>`:'');
     const CL=s.containers||(s.container?[s.container]:[]),C=CL[0];
-    const conRow=CL.length===1&&s.check!=='docker'?`<div class="dk" title="${esc((C.auto?'Found by its port. ':'')+(C.image||''))}">${DOCKER}<span><b>${esc(C.name)}</b> · ${C.state==='missing'?'not found on '+esc(C.host_name):esc(C.health==='unhealthy'?'unhealthy':C.state)}${C.state==='running'&&C.cpu_pct!=null?' · '+esc(fmtPct(C.cpu_pct,1))+' CPU':''}${C.state==='running'&&C.mem?' · '+esc(fmtBytes(C.mem)):''}${C.restarts?` · ${C.restarts} restart${C.restarts>1?'s':''}`:''}</span></div>`
-      :CL.length?`<div class="dk" title="${esc(CL.map(c=>c.name+': '+(c.state==='missing'?'not found':c.health||c.state)).join('\n'))}">${DOCKER}<span>${CL.map(c=>`<span style="color:${c.state==='running'&&c.health!=='unhealthy'?'var(--ink)':'var(--rose)'}">${esc(c.name)}</span>`).join(', ')}${CL.length>1?' · '+esc(conSummary(CL)):''}${CL.some(c=>c.cpu_pct!=null)?' · '+esc(fmtPct(CL.reduce((a,c)=>a+(c.cpu_pct||0),0),1))+' CPU · '+esc(fmtBytes(CL.reduce((a,c)=>a+(c.mem||0),0))):''}</span></div>`:'';
+    const conRow=CL.length===1&&s.check!=='docker'?`<div class="dk" title="${esc((C.auto?'Found by its port. ':'')+(C.image||''))}">${DOCKER}<span><b>${esc(C.label||C.name)}</b> · ${C.state==='missing'?'not found on '+esc(C.host_name):esc(C.health==='unhealthy'?'unhealthy':C.state)}${C.state==='running'&&C.cpu_pct!=null?' · '+esc(fmtPct(C.cpu_pct,1))+' CPU':''}${C.state==='running'&&C.mem?' · '+esc(fmtBytes(C.mem)):''}${C.restarts?` · ${C.restarts} restart${C.restarts>1?'s':''}`:''}</span></div>`
+      :CL.length?`<div class="dk" title="${esc(CL.map(c=>c.name+': '+(c.state==='missing'?'not found':c.health||c.state)).join('\n'))}">${DOCKER}<span>${CL.map(c=>`<span style="color:${c.state==='running'&&c.health!=='unhealthy'?'var(--ink)':'var(--rose)'}">${esc(c.label||c.name)}</span>`).join(', ')}${CL.length>1?' · '+esc(conSummary(CL)):''}${CL.some(c=>c.cpu_pct!=null)?' · '+esc(fmtPct(CL.reduce((a,c)=>a+(c.cpu_pct||0),0),1))+' CPU · '+esc(fmtBytes(CL.reduce((a,c)=>a+(c.mem||0),0))):''}</span></div>`:'';
     const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===true&&P.info?.players!=null?' · '+esc(P.info.players)+' players':''}${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
     const L=linkFor(s),nm=L?`<a href="${esc(L.url)}" target="_blank" rel="noopener" title="Opens the ${esc(L.why)}: ${esc(L.url)}">${esc(s.name)}</a>${L.pub?'':''}`:esc(s.name);
     const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
@@ -593,6 +593,9 @@ function renderHosts(){
       g.length?`<span class="chip">${gRun}/${g.length} VMs and containers running</span>`:'',
       c.length?`<span class="chip ${cBad.some(x=>x.health==='unhealthy'||x.state==='restarting')?'bad':''}">${DOCKER.replace('aria-hidden','style="width:13px;height:13px" aria-hidden')}${cRun}/${c.length} Docker</span>`:'',
       hl.length?`<span class="chip ${hBad.length?'bad':'good'}">${hBad.length?hBad.length+' health problem'+(hBad.length>1?'s':''):hl.length+' health check'+(hl.length>1?'s':'')+' OK'}</span>`:'',
+      d.updates?.reboot?`<span class="chip bad" title="${esc(d.updates.reboot_why||'')}">Reboot needed</span>`:'',
+      d.updates?.packages?`<span class="chip ${d.updates.security?'bad':''}" title="${esc((d.updates.names||[]).join(', '))}">${d.updates.packages} update${d.updates.packages>1?'s':''}${d.updates.security?` · ${d.updates.security} security`:''}</span>`:'',
+      c.filter(x=>x.update).length?`<span class="chip" title="${esc(c.filter(x=>x.update).map(x=>x.label||x.name).join(', '))}">${c.filter(x=>x.update).length} image update${c.filter(x=>x.update).length>1?'s':''}</span>`:'',
       d.procs?`<span class="chip">${d.procs} processes</span>`:''].filter(Boolean).join('');
     const net=d.net||{},io=d.io||{};
     return `<article class="card ${h.online===false?'off':''}" data-id="${esc(h.id)}"${custom?' draggable="true"':''}>
@@ -719,7 +722,7 @@ async function openService(id,quiet){
     </div>
     ${M.n?`<div class="chips"><span class="chip">fastest ${esc(fmtMs(M.min))}</span><span class="chip">median ${esc(fmtMs(M.p50))}</span><span class="chip">99% within ${esc(fmtMs(M.p99))}</span><span class="chip">${esc(M.n.toLocaleString())} successful checks</span></div>`:''}
     ${CL.length?`<div class="dsec"><h3>Docker container${CL.length>1?'s':''} <small>${CL[0].auto?'linked by its published port':s.check==='docker'?'the service is up while all of these run and none is unhealthy':'picked in the editor'}</small></h3>
-      <div class="dtbl"><table>${th([['Container',0,false],['State',0,false],['CPU',1,false],['Memory',1,false],['Restarts',1,false]])}<tbody>${CL.map(c=>`<tr class="${c.state==='running'?'':'off'}"><td>${ICON[cState(c)]} ${esc(c.name)}${c.image?`<br><small>${esc(c.image)}</small>`:''}</td><td>${esc(c.state==='missing'?'not found on '+c.host_name:c.health&&c.state==='running'?c.health:c.status||c.state)}</td><td class="n">${c.cpu_pct!=null?mini(c.cpu_pct)+esc(fmtPct(c.cpu_pct,1)):''}</td><td class="n">${c.mem?esc(fmtBytes(c.mem)):''}</td><td class="n" style="${c.restarts>3?'color:var(--rose)':''}">${esc(c.restarts??'')}</td></tr>`).join('')}</tbody></table></div></div>`:''}
+      <div class="dtbl"><table>${th([['Container',0,false],['State',0,false],['CPU',1,false],['Memory',1,false],['Restarts',1,false]])}<tbody>${CL.map(c=>`<tr class="${c.state==='running'?'':'off'}"><td>${ICON[cState(c)]} ${esc(c.label||c.name)}${c.image?`<br><small>${esc(c.image)}</small>`:''}</td><td>${esc(c.state==='missing'?'not found on '+c.host_name:c.health&&c.state==='running'?c.health:c.status||c.state)}</td><td class="n">${c.cpu_pct!=null?mini(c.cpu_pct)+esc(fmtPct(c.cpu_pct,1)):''}</td><td class="n">${c.mem?esc(fmtBytes(c.mem)):''}</td><td class="n" style="${c.restarts>3?'color:var(--rose)':''}">${esc(c.restarts??'')}</td></tr>`).join('')}</tbody></table></div></div>`:''}
     ${s.check==='docker'?'':'<div class="dsec"><div class="chart" id="dRt"></div></div>'}
     ${(h.players||[]).some(v=>v!=null)?`<div class="dsec"><div class="chart" id="dPl"></div></div>`:''}
     <div class="dsec"><h3>Availability, ${esc(rangeName())}${pd?' <small>from '+esc(s.location||'the server')+'</small>':''}</h3><div id="dStrip"></div></div>
@@ -792,13 +795,13 @@ async function openHost(id,quiet){
     const linked=new Map();for(const sv of full.services)for(const cc of sv.containers||[])if(cc.host===h.id&&!linked.has(cc.name))linked.set(cc.name,sv);
     const canAdd=full.can_edit&&!demo&&siteOfHost(h)!=null;
     const row=x=>{const on=x.state==='running',mp=x.mem&&x.mem_limit?100*x.mem/x.mem_limit:null,sv=linked.get(x.name);
-      return `<tr class="${on?'':'off'}" data-v="${esc([x.name,x.project||'',x.state,on?x.cpu_pct??'':'',on?x.mem??'':'',on?(x.net_in||0)+(x.net_out||0):'',x.restarts??''].join('|'))}"><td>${ICON[cState(x)]} ${esc(x.name)}${sv?` <a href="#" data-hist="${esc(sv.id)}" class="chip" style="text-decoration:none">${esc(sv.name)}</a>`:canAdd?` <button class="sm ghost" style="min-height:28px;padding:0 8px;font-size:12px" data-con-add="${esc(x.name)}">+ Add as service</button>`:''}<br><small>${esc(x.image)}</small></td>
+      return `<tr class="${on?'':'off'}" data-v="${esc([x.name,x.project||'',x.state,on?x.cpu_pct??'':'',on?x.mem??'':'',on?(x.net_in||0)+(x.net_out||0):'',x.restarts??''].join('|'))}"><td>${ICON[cState(x)]} ${esc(x.label||x.name)}${x.ptero?.url?` <a class="chip" style="text-decoration:none" href="${esc(safeUrl(x.ptero.url))}" target="_blank" rel="noopener">panel</a>`:''}${x.update?' <span class="chip" title="A newer image is available under the same tag">update available</span>':''}${sv?` <a href="#" data-hist="${esc(sv.id)}" class="chip" style="text-decoration:none">${esc(sv.name)}</a>`:canAdd?` <button class="sm ghost" style="min-height:28px;padding:0 8px;font-size:12px" data-con-add="${esc(x.name)}">+ Add as service</button>`:''}<br><small>${esc(x.label?x.name.slice(0,8)+' · '+x.image:x.image)}</small></td>
         <td>${esc(x.health&&on?x.health:x.status||x.state)}${x.ports?.length?`<br><small>port${x.ports.length>1?'s':''} ${esc(x.ports.join(', '))}</small>`:''}</td>
         <td class="n">${on&&x.cpu_pct!=null?mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1)):''}</td><td class="n">${on&&x.mem?esc(fmtBytes(x.mem)):''}${mp!=null&&mp<99?' <small>'+esc(fmtPct(mp))+' of limit</small>':''}</td>
         <td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n" style="${x.restarts>3?'color:var(--rose)':''}">${esc(x.restarts??'')}</td></tr>`;};
     const names=Object.keys(groups).sort((a,b)=>(a==='')-(b==='')||a.localeCompare(b));
     dockHTML=`<div class="dsec"><h3>Docker containers <small>${c.filter(x=>x.state==='running').length} of ${c.length} running${c.filter(x=>x.health==='unhealthy').length?' · '+c.filter(x=>x.health==='unhealthy').length+' unhealthy':''}</small></h3><div class="dtbl"><table>${th([['Container'],['State'],['CPU',1],['Memory',1],['Network',1],['Restarts',1]])}<tbody>${
-      names.map(n=>(names.length>1||n?`<tr class="grp"><td colspan="6">${esc(n?n+' (compose)':'Other containers')}${n&&canAdd&&!full.services.some(sv=>(sv.picked||[]).includes('compose:'+n)&&(sv.containers||[])[0]?.host===h.id)?` <button class="sm ghost" style="min-height:26px;padding:0 8px;font-size:12px;margin-left:8px" data-proj-add="${esc(n)}">+ Add project as one service</button>`:''}</td></tr>`:'')+groups[n].map(row).join('')).join('')}</tbody></table></div>
+      names.map(n=>(names.length>1||n?`<tr class="grp"><td colspan="6">${esc(n==='Pterodactyl'?'Pterodactyl game servers':n?n+' (compose)':'Other containers')}${n&&n!=='Pterodactyl'&&canAdd&&!full.services.some(sv=>(sv.picked||[]).includes('compose:'+n)&&(sv.containers||[])[0]?.host===h.id)?` <button class="sm ghost" style="min-height:26px;padding:0 8px;font-size:12px;margin-left:8px" data-proj-add="${esc(n)}">+ Add project as one service</button>`:''}</td></tr>`:'')+groups[n].map(row).join('')).join('')}</tbody></table></div>
       ${canAdd&&c.some(x=>!linked.has(x.name))?`<p class="note">"Add as service" makes a web check for containers with a published web port (linked to the container), and a Docker check for the rest. A compose project becomes one service that is up while all its containers run.</p>`:''}</div>`;
   }else if(d.docker_error)dockHTML=`<div class="dsec"><h3>Docker containers</h3><p class="note">${esc(d.docker_error)}</p></div>`;
   // processes
@@ -808,6 +811,12 @@ async function openHost(id,quiet){
     <div class="dtbl"><table>${th([['By memory',0,false],['Memory',1,false],['CPU',1,false]])}<tbody>${[...top].sort((a,b)=>b.mem-a.mem).slice(0,6).map(x=>`<tr><td>${esc(x.name)}${x.n>1?` <small>× ${x.n}</small>`:''}</td><td class="n">${mini(d.mem_total?100*x.mem/d.mem_total:0)}${esc(fmtBytes(x.mem))}</td><td class="n">${esc(fmtPct(x.cpu,1))}</td></tr>`).join('')}</tbody></table></div>
   </div></div>`:'';
   const services=full.services.filter(sv=>sv.host===h.id||sv.container?.host===h.id);
+  const UP=d.updates,imgUp=(d.containers||[]).filter(x=>x.update);
+  const updHTML=UP||imgUp.length?`<div class="dsec"><h3>Updates <small>${UP?.lists_age_h!=null?`package lists ${UP.lists_age_h<1?'under an hour':Math.round(UP.lists_age_h)+' h'} old`:'checked every 6 hours'}</small></h3>
+    ${UP?.reboot?`<p class="note" style="color:var(--warn)"><b>Needs a reboot.</b> ${esc(UP.reboot_why||'')}</p>`:''}
+    ${UP?`<p class="note">${UP.packages?`<b>${UP.packages}</b> package update${UP.packages>1?'s':''} waiting${UP.security?`, <b style="color:var(--crit)">${UP.security} security</b>`:''}.`:'All packages are up to date.'}${UP.error?' '+esc(UP.error):''}</p>
+      ${(UP.names||[]).length?`<div class="chips">${UP.names.map(n=>`<span class="chip">${esc(n)}</span>`).join('')}${UP.packages>UP.names.length?`<span class="chip">+${UP.packages-UP.names.length} more</span>`:''}</div>`:''}`:''}
+    ${imgUp.length?`<p class="note" style="margin-top:10px">Newer images for: ${imgUp.map(x=>`<b>${esc(x.label||x.name)}</b> <small>(${esc(x.image)})</small>`).join(', ')}. Pull and recreate these containers to update them.</p>`:''}</div>`:'';
   const svcHTML=services.length?`<div class="dsec"><h3>Services on this host</h3><div class="chips">${services.map(sv=>`<a href="#" class="chip ${isDown(sv)?'bad':'good'}" style="text-decoration:none;font-size:13px;padding:3px 10px" data-hist="${esc(sv.id)}">${sv.up===false?ICON.down.replace('aria-hidden','style="width:12px;height:12px" aria-hidden'):ICON.up.replace('aria-hidden','style="width:12px;height:12px" aria-hidden')} ${esc(sv.name)}</a>`).join('')}</div></div>`:'';
   body.innerHTML=`<div class="kpis">
       ${kpi(fmtUp(U['24h']),'online, 24 hours',upBad(U['24h']))}${kpi(fmtUp(U['30d']),'online, 30 days',upBad(U['30d']))}
@@ -815,7 +824,7 @@ async function openHost(id,quiet){
       ${S.mem_avg!=null?kpi(fmtPct(S.mem_avg,1),'average memory'):''}${S.temp_max!=null?kpi(Math.round(S.temp_max)+' °C','hottest',S.temp_max>=h.temp_warn):''}
       ${S.rx_max!=null?kpi('↓ '+fmtRate(S.rx_max),'busiest download'):''}${S.watts_avg!=null?kpi(Math.round(S.watts_avg)+' W','average power'):''}
     </div>
-    ${liveHTML}${svcHTML}
+    ${liveHTML}${updHTML}${svcHTML}
     <div class="dsec"><h3>History <small>${esc(rangeName())} · hover or use arrow keys for exact values</small></h3><div class="grid2" id="dCharts"></div></div>
     ${disksHTML}${guestsHTML}${dockHTML}${procHTML}${healthHTML}
     <div class="dsec"><h3>Last 30 days <small>share of checks it answered, one bar per day</small></h3>${dailyHTML(D.daily)}</div>
@@ -858,7 +867,8 @@ const prettyName=n=>{const m={homeassistant:'Home Assistant',jellyfin:'Jellyfin'
 function serviceFromContainer(h,c){
   const site=siteOfHost(h),hid=site?h.id.slice(site.length+1):h.id,addr=hostAddr(h);
   const web=(c.ports||[]).find(p=>WEBPORTS.has(p))??((c.ports||[]).length===1&&!new Set([22,53,1883,3306,5432,6379,25565,25577]).has(c.ports[0])?c.ports[0]:null);
-  const base={site,name:prettyName(c.name),host:hid,containers:[c.name],group:c.project?prettyName(c.project):'',alert:true};
+  const base={site,name:c.label||prettyName(c.name),host:hid,containers:[c.name],group:c.project?(c.project==='Pterodactyl'?'Game servers':prettyName(c.project)):'',alert:true};
+  if(c.ptero&&c.ptero.port){const ip=c.ptero.ip&&!['0.0.0.0','::',''].includes(c.ptero.ip)?c.ptero.ip:addr;if(ip)return {...base,check:'minecraft',address:ip,port:c.ptero.port};}
   if(web!=null&&addr)return {...base,check:'http',url:`${HTTPS.has(web)?'https':'http'}://${addr}${web===80||web===443?'':':'+web}`};
   return {...base,check:'docker'};
 }
@@ -895,7 +905,9 @@ function renderAttn(){
     if(h.online===false&&h.kind!=='none'){rows.push({c:'c',x:h,sub:`Offline: ${h.err||'no answer'}`});continue;}
     for(const k of (d.disks||[]).filter(k=>!k.alloc&&k.pct>=h.disk_warn))rows.push({c:'w',x:h,sub:`${k.mount} is ${Math.round(k.pct)}% full`});
     if(d.temp_c!=null&&d.temp_c>=h.temp_warn)rows.push({c:'w',x:h,sub:`CPU at ${Math.round(d.temp_c)} °C`});
-    for(const it of (d.health||[]).filter(i=>i.ok===false))rows.push({c:'w',x:h,sub:`${it.name}: ${it.detail||'needs a look'}`});}
+    for(const it of (d.health||[]).filter(i=>i.ok===false))rows.push({c:'w',x:h,sub:`${it.name}: ${it.detail||'needs a look'}`});
+    if(d.updates?.reboot)rows.push({c:'w',x:h,sub:`Needs a reboot: ${d.updates.reboot_why||'updates installed'}`});
+    if(d.updates?.security)rows.push({c:'w',x:h,sub:`${d.updates.security} security update${d.updates.security>1?'s':''} waiting${d.updates.packages>d.updates.security?`, ${d.updates.packages} updates in all`:''}`});}
   $('#attnSec').hidden=!rows.length;
   $('#attnNote').textContent=rows.length?`${rows.length} thing${rows.length>1?'s':''} to look at.`:'';
   $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:''}</li>`).join('');
@@ -1057,7 +1069,7 @@ function showForm(kind,key){
     const names=cons.map(c=>c.name).sort();for(const p of picked)if(!names.includes(p)&&!p.startsWith('compose:'))names.unshift(p);
     const box=(val,label,sub)=>`<label class="chk" style="font-size:14px;min-height:30px"><input type="checkbox" name="con" value="${esc(val)}"${picked.has(val)?' checked':''}>${esc(label)}${sub?` <small style="color:var(--mute)">${esc(sub)}</small>`:''}</label>`;
     lab.hidden=!names.length&&!projects.length&&!isDock;
-    f.querySelector('[data-conlist]').innerHTML=(projects.map(p=>box('compose:'+p,'Whole compose project "'+p+'"',cons.filter(c=>c.project===p).length+' containers')).join('')+names.map(n=>{const c=cons.find(x=>x.name===n);return box(n,n,c?(c.state==='running'?c.image:c.state):'not found');}).join(''))||'<span class="hint">No containers on this host yet. Pick a host whose agent can see Docker.</span>';
+    f.querySelector('[data-conlist]').innerHTML=(projects.map(p=>box('compose:'+p,'Whole compose project "'+p+'"',cons.filter(c=>c.project===p).length+' containers')).join('')+names.map(n=>{const c=cons.find(x=>x.name===n);return box(n,c?.label||n,c?(c.state==='running'?c.image:c.state):'not found');}).join(''))||'<span class="hint">No containers on this host yet. Pick a host whose agent can see Docker.</span>';
     f.querySelector('[data-conhint]').textContent=isDock?'Pick one or more.':'Optional. Leave all unticked to find the container by the service\'s port.';};
   const fillHosts=()=>{if(!f.host)return;const hs=mg.site_hosts[f.site.value]||[];
     f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';fillCons();};
@@ -1329,7 +1341,9 @@ const DEMO=(()=>{
     ha:{os:'Ubuntu 24.04.1 LTS',kernel:'6.8.0-49-generic',cpu_model:'Intel N100',arch:'x86_64',procs:231,swap_total:4e9,swap_used:0.3e9,
       containers:[CON('homeassistant','home','ghcr.io/home-assistant/home-assistant:stable','running',4.2,820,{ports:[8123],health:'healthy'}),CON('mosquitto','home','eclipse-mosquitto:2','running',0.1,12,{ports:[1883]}),
         CON('zigbee2mqtt','home','koenkk/zigbee2mqtt','running',1.3,140,{ports:[8080],restarts:2}),CON('esphome','home','ghcr.io/esphome/esphome','running',0.2,95,{ports:[6052]}),
-        CON('node-red','automations','nodered/node-red:latest','exited',0,0),CON('watchtower','','containrrr/watchtower','running',0,18)],
+        CON('node-red','automations','nodered/node-red:latest','exited',0,0),CON('watchtower','','containrrr/watchtower','running',0,18),
+        {...CON('3f9a2c1e-6b7d-4e21-9c0a-58d1f2b7a6e4','Pterodactyl','ghcr.io/pterodactyl/yolks:java_21','running',38,3900,{ports:[25565]}),label:'Survival SMP',ptero:{id:'3f9a2c1e',url:'https://panel.example.net/server/3f9a2c1e',ip:'0.0.0.0',port:25565,state:'running'}},
+        {...CON('8c41d0b2-9e3a-4f7c-b2d6-0a7e93c5f1d8','Pterodactyl','ghcr.io/pterodactyl/yolks:java_21','exited',0,0),label:'Creative test',ptero:{id:'8c41d0b2',url:'https://panel.example.net/server/8c41d0b2',ip:'0.0.0.0',port:25566,state:'offline'}}],
       top:TOP([['python3',3.8,820,2],['dockerd',0.6,88],['containerd',0.4,52],['node',0.3,140],['mosquitto',0.1,12],['esphome',0.1,95]])}};
   COMMON.pve1.top=TOP([['kvm',21.4,24600,3],['pvestatd',0.8,110],['pmxcfs',0.3,62],['pveproxy worker',0.2,410,3],['zfs',0.1,0]]);
   COMMON.nas.top=TOP([['smbd',2.1,320,4],['middlewared',1.2,890],['zfs',0.9,0],['nginx',0.1,40,3],['python3',0.4,210]]);
@@ -1345,6 +1359,9 @@ const DEMO=(()=>{
     pi:{profile:'baremetal',health:[]},
     ha:{profile:'vm',virt:'kvm'}};
   for(const k in COMMON)DEMO_EXTRA[k]={...(DEMO_EXTRA[k]||{}),...COMMON[k]};
+  DEMO_EXTRA.pve1.updates={packages:14,security:3,names:['pve-manager','proxmox-kernel-6.8','openssl','libssl3','qemu-server','zfsutils-linux'],reboot:true,reboot_why:'Kernel 6.8.12-5-pve is installed, 6.8.12-4-pve is running',lists_age_h:5};
+  DEMO_EXTRA.ha.updates={packages:6,security:0,names:['docker-ce','containerd.io','curl'],reboot:false,lists_age_h:20};
+  DEMO_EXTRA.ha.containers[0].update=true;DEMO_EXTRA.ha.containers[2].update=true;
   const pveG=DEMO_EXTRA.pve1.guests;pveG.forEach(g=>{if(g.status==='running'){g.uptime_s=(3+g.id%9)*86400;g.net_in=Math.round(rnd()*3e5);g.net_out=Math.round(rnd()*1e5);g.cpus=g.type==='vm'?4:2;}g.maxdisk=(g.type==='vm'?64:8)*1e9;g.disk=g.type==='ct'?g.maxdisk*(0.2+rnd()*0.5):null;});
   const guestHist=(id,rng)=>{const gid=+id.split('|')[1],g=pveG.find(x=>x.id===gid);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],netin:[],netout:[]};
     if(!g||g.status!=='running')return o;for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){o.t.push(t);o.cpu.push(+(g.cpu_pct*(0.6+rnd()*0.8)).toFixed(1));o.mem.push(g.mem*(0.95+rnd()*0.1));o.netin.push(Math.round(g.net_in*(0.5+rnd())));o.netout.push(Math.round(g.net_out*(0.5+rnd())));}return o;};

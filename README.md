@@ -216,6 +216,28 @@ The agent lists the Docker containers on its machine when it can read the Docker
 - **Docker check:** a service can also be "Docker containers are running": it's up while every container you picked runs and none is unhealthy. Handy for things without a web page, like a database or an MQTT broker, and for a stack of several containers.
 - **Add as service:** in a host's details, each container without a service has "+ Add as service", and each compose project "+ Add project as one service". A container with a published web port becomes a web check linked to it; anything else becomes a Docker check.
 
+## Pterodactyl game servers
+
+Wings names its containers by a long ID, so on its own the dashboard can only show those. Give it a key for your Panel and it shows each game server by name instead, with its state, a link to it in the Panel, and its address.
+
+1. In the Panel, log in as an admin, open **Account → API Credentials** and create a key (a client key, starting with `ptlc_`). Allow only the IP of the machine that will use it if you like.
+2. Put it in the `config.toml` of whatever can reach your Panel: the home probe if the Panel is only on your LAN, otherwise the VPS.
+
+   ```toml
+   [pterodactyl]
+   url = "https://panel.example.net"
+   api_key = "ptlc_..."
+   ```
+3. Restart it with `docker compose up -d`.
+
+The key stays on that machine; only names, states and addresses are passed on. Container alerts then name the game server ("game server Survival SMP stopped"). In the node's details, **+ Add as service** on a game server creates a Minecraft check for its address and port, linked to the container, so you also get player counts.
+
+## Updates and reboots
+
+Every 6 hours each agent counts the package updates waiting (apt, which covers Proxmox too), how many of them are security updates, and whether the machine needs a reboot (a newer kernel is installed, or `/run/reboot-required` exists). It also checks whether a newer image exists for each Docker container's tag. It never installs anything.
+
+These show on the host card, in the host's details and under "Needs attention" (reboots and security updates), and the weekly Discord report lists them per host. The counts use the package lists from the machine's last `apt update`; most systems refresh them daily on their own.
+
 ## Links
 
 Clicking a service's name opens its public URL while that answers, and the local address when there's no public URL or it's down. The tooltip and the details page say which one it opens.
