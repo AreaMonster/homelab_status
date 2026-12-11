@@ -169,6 +169,8 @@ In this setup, the page runs on your VPS so you can open it from anywhere. A **p
 Click **Add or edit checks** at the top of the dashboard to add, change or remove hosts and services without touching any config file.
 
 - **Pick where each one is checked from.** Choose "Home" for anything on your LAN, or the VPS for public sites. A probe gets its list from the VPS with every report, so a change at home shows up within a minute, and you never edit config on the probe again.
+- **Scan your network:** "Scan Home network" makes the probe look through your LAN (a /24 takes about a minute). It lists every machine that answers, says which ones run the agent (and whether they're a VM, bare metal or Proxmox), and finds web UIs on common ports by their page title (Proxmox, Jellyfin, Pterodactyl, Portainer, Home Assistant and many more). Click Add next to what you want; nothing is added on its own. Only private networks can be scanned, at most 1024 addresses at a time.
+- **Local and public address:** give a service a "Public URL" and the server checks it over the internet too, next to the local check from home. Both show on the same tile and in its history, and each alerts on its own ("Jellyfin public URL is down"). This works with Cloudflare tunnels: when the tunnel or the app behind it is down, Cloudflare answers with an error page (502, 530), which counts as down. A Cloudflare Access login page counts as up.
 - **What you can add:** services (web page, open port or ping, optionally linked to a host and a group) and hosts (agent, ping only or node_exporter). UPS and smart plugs are still set in config.toml.
 - **Saved on the server** in `data/managed.json`, next to config.toml. A probe keeps its own copy, so it keeps checking while the VPS is unreachable.
 - **config.toml still works.** Anything listed there shows in the editor marked "config file", and you change it in the file.
@@ -228,7 +230,7 @@ After you edit config.toml, restart the container with `docker compose restart`.
 - `GET /api/state` returns the live status of everything, plus 24 hours of hourly uptime per service and recent alerts.
 - `GET /api/history?type=service|host|ups&id=<id>&range=24h|7d|30d` returns the time series behind the charts.
 - `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`. The reply carries the probe's hosts and services from the page when they've changed.
-- `GET /api/manage` and `POST /api/manage` back the editor. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
+- `GET /api/manage` and `POST /api/manage` back the editor and the network scan. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
 - `GET /healthz` returns `ok`.
 
 Open the page with `?demo` to see it with example data.

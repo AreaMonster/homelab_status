@@ -111,6 +111,7 @@ ping = "10.0.1.1"
 #   group = "Media"               tiles are grouped by this
 #   link = "https://jellyfin.lab" what clicking the name opens (default: url)
 #   expect = "200-399,401,403"    HTTP codes that count as up (the default)
+#   public_url = "https://jellyfin.example.com"   also checked by the server over the internet
 #   keyword = "Jellyfin"          also require this text in the page
 #   verify_tls = false            self-signed certificates are fine by default
 #   timeout = 5                   seconds

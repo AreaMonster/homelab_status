@@ -146,7 +146,18 @@ def norm_host(h, a):
     h["has_power"] = bool(h.get("power"))
     h["kind"] = ("local" if h.get("local") else "agent" if h.get("agent") else
                  "exporter" if h.get("exporter") else "ping" if h.get("ping") else "none")
+    h["addr"] = host_addr(h)
     return h
+
+
+def host_addr(h):
+    for k in ("agent", "exporter"):
+        if h.get(k):
+            try:
+                return urllib.parse.urlsplit(str(h[k])).hostname or ""
+            except ValueError:
+                return ""
+    return str(h.get("ping") or "")
 
 
 def norm_service(s, host_ids):
@@ -170,6 +181,8 @@ def norm_service(s, host_ids):
     s["target"] = (s["url"] if s["check"] == "http" else
                    f"{s['address']}:{s['port']}" if s["check"] == "tcp" else s["address"])
     s.setdefault("link", s["url"] if s["check"] == "http" else "")
+    if s.get("public_url"):
+        s["public_url"] = _clean_url(s["public_url"], f"public_url of {s['name']}")
     return s
 
 
@@ -277,6 +290,9 @@ def clean_item(kind, raw, sites, site_hosts):
     else:
         raise ValueError("Pick a check type.")
     out["check"] = check
+    pub = str(raw.get("public_url") or "").strip()
+    if pub:
+        out["public_url"] = _clean_url(pub, "public URL")
     host = str(raw.get("host") or "")
     if host:
         if host not in site_hosts.get(site, {}):
@@ -843,11 +859,196 @@ def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=
 
 
 # --------------------------------------------------------------------------
+# Network discovery ("Scan my network" in the page)
+# --------------------------------------------------------------------------
+# Runs where the checks run (the probe for a home network). Finds machines that
+# answer a ping or a common port, reads agents for their host name, and looks at
+# web pages for a title, so the page can offer each one as a one-click add.
+
+SCAN_PORTS = [22, 53, 80, 81, 443, 445, 2022, 2283, 3000, 3001, 3306, 5000, 5001, 5055, 5432, 6767, 7878,
+              8000, 8006, 8007, 8080, 8081, 8096, 8123, 8384, 8443, 8686, 8920, 8989, 9000, 9090, 9100,
+              9101, 9443, 9696, 25565, 32400]
+LIVE_PORTS = [22, 80, 443, 445, 8006, 9101]
+PORT_NAMES = {22: "SSH", 53: "DNS", 81: "Nginx Proxy Manager", 445: "SMB shares", 2022: "Pterodactyl SFTP",
+              2283: "Immich", 3000: "Grafana", 3001: "Uptime Kuma", 3306: "MySQL", 5000: "Synology DSM",
+              5001: "Synology DSM", 5055: "Overseerr", 5432: "PostgreSQL", 6767: "Bazarr", 7878: "Radarr",
+              8006: "Proxmox", 8007: "Proxmox Backup Server", 8096: "Jellyfin", 8123: "Home Assistant",
+              8384: "Syncthing", 8686: "Lidarr", 8920: "Jellyfin", 8989: "Sonarr", 9000: "Portainer",
+              9090: "Cockpit", 9443: "Portainer", 9696: "Prowlarr", 25565: "Minecraft", 32400: "Plex"}
+NOT_WEB = {22, 53, 445, 2022, 3306, 5432, 25565}
+TLS_FIRST = {443, 5001, 8006, 8007, 8443, 8920, 9443}
+TITLE_NAMES = ["Proxmox Backup Server", "Proxmox", "Jellyfin", "Pterodactyl", "Portainer", "Home Assistant",
+               "Grafana", "TrueNAS", "Pi-hole", "AdGuard Home", "Nextcloud", "Plex", "Immich", "Vaultwarden",
+               "Bitwarden", "Gitea", "Forgejo", "Uptime Kuma", "Nginx Proxy Manager", "UniFi", "OPNsense",
+               "pfSense", "Synology", "Unraid", "Sonarr", "Radarr", "Prowlarr", "Lidarr", "Bazarr", "qBittorrent",
+               "Jellyseerr", "Overseerr", "Paperless", "Syncthing", "Cockpit", "Traefik", "Wings", "Frigate",
+               "Node-RED", "Zigbee2MQTT", "Homepage", "Heimdall", "Kavita", "Audiobookshelf", "Navidrome",
+               "MinIO", "OpenMediaVault", "Webmin", "Gitlab", "Authentik", "Keycloak", "Tailscale", "Wireguard"]
+MAX_SCAN = 1024
+
+
+def scan_ranges_ok(text):
+    """Parse '192.168.1.0/24, 10.0.0.0/24' into networks. Private, at most 1024 addresses in all."""
+    nets, total = [], 0
+    for part in re.split(r"[\s,]+", str(text or "").strip()):
+        if not part:
+            continue
+        try:
+            n = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            raise ValueError(f"'{part}' isn't a network like 192.168.1.0/24.")
+        if n.version != 4 or not n.is_private or n.is_loopback:
+            raise ValueError(f"{n} isn't a private home network. Only those can be scanned.")
+        total += n.num_addresses
+        nets.append(n)
+    if not nets:
+        raise ValueError("Enter the network to scan, like 192.168.1.0/24.")
+    if total > MAX_SCAN:
+        raise ValueError(f"That's {total} addresses. Scan at most {MAX_SCAN} at once (a /22).")
+    return nets
+
+
+def local_networks():
+    """This machine's LANs, read from the host's routing table (also works inside Docker)."""
+    root = os.environ.get("HOST_ROOT", "")
+    paths = [os.path.join(root, "proc/1/net/route")] if root else []
+    paths.append("/proc/net/route")
+    for path in paths:
+        try:
+            with open(path) as f:
+                rows = [ln.split() for ln in f.read().splitlines()[1:]]
+        except OSError:
+            continue
+        nets, gws = [], []
+        for r in rows:
+            if len(r) < 8 or re.match(r"(lo|docker|br-|veth|virbr|cni|flannel|cali|tailscale|wg|tun|tap|fwpr|fwln|fwbr)", r[0]):
+                continue
+            dest, gw, mask = (ipaddress.IPv4Address(bytes.fromhex(x)[::-1]) for x in (r[1], r[2], r[7]))
+            if int(dest) == 0:
+                if int(gw):
+                    gws.append(gw)
+                continue
+            try:
+                n = ipaddress.ip_network(f"{dest}/{mask}")
+            except ValueError:
+                continue
+            if n.is_private and not n.is_loopback and n.num_addresses > 2:
+                nets.append(n if n.prefixlen >= 22 else None)
+        out = [n for n in nets if n]
+        if not out and gws:   # a big LAN: start with the /24 around the router
+            out = [ipaddress.ip_network(f"{gws[0]}/24", strict=False)]
+        if out:
+            return sorted({str(n) for n in out})
+    return []
+
+
+def _tcp_open(ip, port, timeout=0.6):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _web_info(ip, port):
+    """(url, title, server header) for a web UI on this port, or None."""
+    order = ("https", "http") if port in TLS_FIRST else ("http", "https")
+    for scheme in order:
+        url = f"{scheme}://{ip}" + ("" if (scheme, port) in (("http", 80), ("https", 443)) else f":{port}")
+        try:
+            req = urllib.request.Request(url + "/", headers={"User-Agent": UA})
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=_ssl_ctx(False)))
+            try:
+                r = opener.open(req, timeout=3)
+                code, body, server = r.status, r.read(65536), r.headers.get("Server", "")
+            except urllib.error.HTTPError as e:
+                code, body, server = e.code, e.read(65536), e.headers.get("Server", "")
+        except Exception:  # noqa: BLE001
+            continue
+        m = re.search(rb"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+        title = re.sub(r"\s+", " ", m.group(1).decode("utf-8", "replace")).strip()[:80] if m else ""
+        return {"url": url, "title": title, "server": server[:60], "code": code}
+    return None
+
+
+def _guess_name(port, web):
+    text = " ".join(filter(None, [web.get("title", ""), web.get("server", "")])) if web else ""
+    for n in TITLE_NAMES:
+        if n.lower() in text.lower():
+            return n
+    if port in PORT_NAMES:
+        return PORT_NAMES[port]
+    if web and web.get("title") and not re.search(r"^(index of|welcome|error|404|403|401|login|sign in)", web["title"], re.I):
+        return web["title"][:40]
+    return f"Web on port {port}" if web else f"Port {port}"
+
+
+def _rdns(ip):
+    try:
+        name = socket.gethostbyaddr(ip)[0]
+    except (OSError, UnicodeError):
+        return ""
+    return name.split(".")[0] if not re.fullmatch(r"[\d.]+", name) else ""
+
+
+def discover(nets, progress=None):
+    """Scan private networks. Returns a list of devices with suggested host and services."""
+    ips = [str(ip) for n in nets for ip in (n.hosts() if n.num_addresses > 2 else n)]
+    with ThreadPoolExecutor(max_workers=128) as ex:
+        # 1. who's there: a ping, or one of a few common ports
+        def alive(ip):
+            if ping(ip, 1)[0]:
+                return True
+            return any(_tcp_open(ip, p, 0.5) for p in LIVE_PORTS)
+        live = [ip for ip, ok in zip(ips, ex.map(alive, ips)) if ok]
+        if progress:
+            progress(f"{len(live)} devices answer. Checking their ports…")
+        # 2. which common ports are open on them
+        pairs = [(ip, p) for ip in live for p in SCAN_PORTS]
+        opened = {}
+        for (ip, p), ok in zip(pairs, ex.map(lambda x: _tcp_open(*x), pairs)):
+            if ok:
+                opened.setdefault(ip, []).append(p)
+
+        # 3. look closer: agent, web page titles, names
+        def detail(ip):
+            ports = opened.get(ip, [])
+            dev = {"ip": ip, "name": _rdns(ip), "agent": None, "exporter": 9100 in ports, "services": []}
+            if 9101 in ports:
+                try:
+                    _, body = http_get(f"http://{ip}:9101/metrics.json", timeout=3)
+                    d = json.loads(body)
+                    dev["agent"] = {"hostname": str(d.get("hostname") or "")[:60], "profile": str(d.get("profile") or "")[:20],
+                                    "virt": str(d.get("virt") or "")[:20]}
+                except urllib.error.HTTPError as e:
+                    dev["agent"] = {"hostname": "", "profile": "", "virt": "", "token": e.code in (401, 403)}
+                except Exception:  # noqa: BLE001
+                    pass
+            for p in ports:
+                if p in (9100, 9101):
+                    continue
+                web = None if p in NOT_WEB else _web_info(ip, p)
+                if web:
+                    dev["services"].append({"port": p, "check": "http", "url": web["url"], "title": web["title"],
+                                            "name": _guess_name(p, web)})
+                else:
+                    dev["services"].append({"port": p, "check": "tcp", "name": _guess_name(p, None)})
+            if not dev["name"]:
+                named = [x["name"] for x in dev["services"] if x["check"] == "http" and not x["name"].startswith("Web on")]
+                dev["name"] = (dev["agent"] or {}).get("hostname") or (named[0] if named else "")
+            elif dev["agent"] and dev["agent"].get("hostname"):
+                dev["name"] = dev["agent"]["hostname"]
+            return dev
+        devices = list(ex.map(detail, live))
+    return devices[:256]
+
+
+# --------------------------------------------------------------------------
 # Monitor loop
 # --------------------------------------------------------------------------
 
-SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui")
-HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power", "ui")
+SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui", "public_url")
+HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power", "ui", "addr")
 UPS_META = ("id", "name")
 KINDS = {"services": SVC_META, "hosts": HOST_META, "ups": UPS_META}
 
@@ -884,6 +1085,12 @@ class Monitor:
                                    "alerted": False, "version": "", "rev": None} for p in cfg["probes"]}
         # what config.toml lists; hosts and services added in the page come on top
         self.base = {"hosts": list(cfg["hosts"]), "services": list(cfg["services"])}
+        self.public = []            # server: public URL checks derived from services
+        self.discovery = {}         # site -> latest scan: id, range, status, msg, ts, devices
+        self._push_lock = threading.Lock()
+        self._disc_pending = None   # probe: scan news to send with the next report
+        self._scan_seen = None
+        self.nets = local_networks()
         self._managed_file = os.path.join(cfg["general"]["data_dir"], "managed.json")
         self.managed = {"rev": "", "hosts": [], "services": []}
         self._load_managed()
@@ -996,6 +1203,29 @@ class Monitor:
             if self.mode == "server":
                 for name in self.probes:
                     self._placeholders(name)
+                self._sync_public()
+
+    def _sync_public(self):
+        """Server: a service with a public_url gets a second check, run here, shown on the same tile."""
+        if self.mode != "server":
+            return
+        want = {}
+        for gid, m in self.items["services"].items():
+            if gid.startswith("public:") or not m.get("public_url"):
+                continue
+            pid = "public:" + gid
+            try:
+                sv = norm_service({"id": pid, "name": f"{m['name']} public URL", "check": "http",
+                                   "url": str(m["public_url"]), "alert": m.get("alert") is not False}, set())
+            except ValueError:
+                continue
+            sv["parent"] = gid
+            want[pid] = sv
+        for pid in [g for g in self.items["services"] if g.startswith("public:") and g not in want]:
+            del self.items["services"][pid]
+        for pid, sv in want.items():
+            self.items["services"][pid] = {**{k: sv.get(k) for k in SVC_META}, "location": "", "source": "", "parent": sv["parent"]}
+        self.public = list(want.values())
 
     def _placeholders(self, name):
         """Show a probe's new page items right away, until the probe has picked them up."""
@@ -1030,17 +1260,26 @@ class Monitor:
             for gid, m in self.items["hosts"].items():
                 src = m["source"]
                 if src in hosts:
-                    hosts[src].append({"id": gid[len(src) + 1:] if src else gid, "name": m["name"]})
+                    hosts[src].append({"id": gid[len(src) + 1:] if src else gid, "name": m["name"], "addr": m.get("addr") or ""})
             for raw in self.managed["hosts"]:   # new ones the probe hasn't picked up yet
                 lst = hosts.get(raw.get("site") or "")
                 if lst is not None and not any(h["id"] == raw["id"] for h in lst):
-                    lst.append({"id": raw["id"], "name": raw["name"]})
+                    lst.append({"id": raw["id"], "name": raw["name"], "addr": host_addr(raw)})
+            for s_ in sites:
+                s_["nets"] = self._scan_nets(s_["id"])
             return {"enabled": self.can_edit, "rev": self.managed["rev"], "sites": sites, "site_hosts": hosts,
-                    "hosts": self.managed["hosts"], "services": self.managed["services"]}
+                    "hosts": self.managed["hosts"], "services": self.managed["services"],
+                    "discovery": self.discovery}
 
     def manage(self, req):
         """Save or delete one page item. Returns a reply for the page; raises ValueError for the person."""
         op, kind = req.get("op"), req.get("kind")
+        if op == "scan":
+            site = str(req.get("site") or "")
+            if site and site not in self.probes:
+                raise ValueError("Pick where to scan from.")
+            with self.lock:
+                return {"ok": True, "scan": self.request_scan(site, str(req.get("range") or ""))}
         if kind not in ("hosts", "services") or op not in ("save", "delete"):
             raise ValueError("Unknown request.")
         with self.lock:
@@ -1102,9 +1341,77 @@ class Monitor:
         self.apply_managed()
         log(f"picked up {len(self.managed['hosts'])} hosts and {len(self.managed['services'])} services from the page")
 
+    # ---- network discovery ----
+    def _run_scan(self, req, report):
+        """Scan req["range"] and pass progress and results to report(dict)."""
+        try:
+            nets = scan_ranges_ok(req["range"])
+        except ValueError as e:
+            return report({"id": req["id"], "status": "error", "msg": str(e)})
+        report({"id": req["id"], "status": "running", "msg": f"Scanning {req['range']}…"})
+        try:
+            devices = discover(nets, lambda msg: report({"id": req["id"], "status": "running", "msg": msg}))
+        except Exception as e:  # noqa: BLE001
+            log("network scan failed:", repr(e))
+            return report({"id": req["id"], "status": "error", "msg": f"The scan failed: {_short_err(e)}"})
+        log(f"network scan of {req['range']}: {len(devices)} devices")
+        report({"id": req["id"], "status": "done", "devices": devices,
+                "msg": f"Found {len(devices)} device{'s' if len(devices) != 1 else ''}."})
+
+    def _start_probe_scan(self, req):
+        if not isinstance(req.get("id"), str) or req["id"] == self._scan_seen:
+            return
+        self._scan_seen = req["id"]
+
+        def report(d):
+            self._disc_pending = d
+            threading.Thread(target=self.flush_outbox, daemon=True).start()
+        threading.Thread(target=self._run_scan, args=(req, report), daemon=True).start()
+
+    def request_scan(self, site, rng):
+        """Server side: start a scan here, or ask a probe to run one with its next report."""
+        scan_ranges_ok(rng)
+        cur = self.discovery.get(site)
+        if cur and cur["status"] in ("requested", "running") and time.time() - cur["ts"] < 600:
+            raise ValueError("A scan is already running there.")
+        req = {"id": f"{time.time_ns():x}", "range": rng.strip()}
+        self.discovery[site] = {**req, "status": "requested", "ts": int(time.time()), "devices": [],
+                                "msg": "Starting…" if not site else
+                                f"Waiting for {self.probes[site]['label']} to pick it up (with its next report, within a minute)…"}
+        if not site:
+            def report(d):
+                self.discovery[""].update(d, ts=int(time.time()))
+            threading.Thread(target=self._run_scan, args=(req, report), daemon=True).start()
+        return self.discovery[site]
+
+    def _scan_nets(self, site):
+        """Networks to suggest for a scan: what the machine reports, else guessed from its hosts."""
+        nets = self.nets if not site else (self.probes[site].get("nets") or [])
+        nets = [n for n in nets if isinstance(n, str)][:8]
+        known = []
+        for m in self.items["hosts"].values():
+            if m["source"] == site and m.get("addr"):
+                try:
+                    ip = ipaddress.ip_address(m["addr"])
+                except ValueError:
+                    continue
+                if ip.version == 4 and ip.is_private and not ip.is_loopback:
+                    known.append(ip)
+        # Prefer the reported networks your hosts are in (inside Docker the probe may
+        # only see its bridge network), then /24s around the hosts, then whatever it reported.
+        good = []
+        for n in nets:
+            try:
+                if any(ip in ipaddress.ip_network(n) for ip in known):
+                    good.append(n)
+            except ValueError:
+                continue
+        guess = sorted({str(ipaddress.ip_network(f"{ip}/24", strict=False)) for ip in known})[:4]
+        return good or guess or nets
+
     # ---- collecting (this machine's own checks) ----
     def collect(self):
-        svcs, hosts, upss = self.cfg["services"], self.cfg["hosts"], self.cfg["ups"]
+        svcs, hosts, upss = self.cfg["services"] + self.public, self.cfg["hosts"], self.cfg["ups"]
         f_svc = {s["id"]: self.pool.submit(self._safe, CHECKS[s["check"]], s) for s in svcs}
         f_host = {h["id"]: self.pool.submit(self._read_host, h) for h in hosts}
         f_ups = {u["id"]: self.pool.submit(self._safe, read_ups, u) for u in upss}
@@ -1183,7 +1490,7 @@ class Monitor:
             self.store.write("INSERT INTO ups VALUES (?,?,?,?,?,?,?)", rows)
 
     def tick(self):
-        has_local = any(self.cfg[k] for k in KINDS)
+        has_local = any(self.cfg[k] for k in KINDS) or bool(self.public)
         rnd = self.collect() if has_local else None
         if self.mode == "probe":
             if rnd:
@@ -1217,12 +1524,18 @@ class Monitor:
         return {k: [{f: it.get(f) for f in KINDS[k]} for it in self.cfg[k]] for k in KINDS}
 
     def flush_outbox(self):
+        with self._push_lock:
+            self._flush_outbox()
+
+    def _flush_outbox(self):
         pr = self.cfg["probe"]
         url = pr["server"].rstrip("/") + "/api/push"
-        while self.outbox:
+        while self.outbox or self._disc_pending:
             batch = list(self.outbox)[:120]
+            disc = self._disc_pending
             body = json.dumps({"probe": pr["name"], "version": 1, "interval": self.cfg["general"]["interval"],
-                               "managed_rev": self.managed["rev"], "meta": self.meta_payload(), "rounds": batch}).encode()
+                               "managed_rev": self.managed["rev"], "nets": self.nets, "meta": self.meta_payload(),
+                               "rounds": batch, **({"discovery": disc} if disc else {})}).encode()
             req = urllib.request.Request(url, data=body, method="POST", headers={
                 "User-Agent": UA, "Content-Type": "application/json", "Authorization": f"Bearer {pr['token']}"})
             try:
@@ -1238,12 +1551,16 @@ class Monitor:
                 return
             for _ in batch:
                 self.outbox.popleft()
+            if self._disc_pending is disc:
+                self._disc_pending = None
             try:
                 reply = json.loads(reply)
             except ValueError:
                 reply = {}
             if isinstance(reply, dict) and "managed" in reply:
                 self.take_managed(reply["managed"])
+            if isinstance(reply, dict) and isinstance(reply.get("scan"), dict):
+                self._start_probe_scan(reply["scan"])
             if self._push_ok is not True:
                 log(f"reporting to {pr['server']} as '{pr['name']}'")
             self._push_ok = True
@@ -1292,14 +1609,29 @@ class Monitor:
             first_report = p["last"] is None
             rev = payload.get("managed_rev")
             p.update(last=now, interval=iv, rev=rev if isinstance(rev, str) else None)
+            nets = payload.get("nets")
+            if isinstance(nets, list):
+                p["nets"] = [str(n)[:20] for n in nets[:8]]
+            disc, cur = payload.get("discovery"), self.discovery.get(name)
+            if isinstance(disc, dict) and cur and disc.get("id") == cur["id"] and disc.get("status") in ("running", "done", "error"):
+                devs = disc.get("devices") if isinstance(disc.get("devices"), list) else []
+                cur.update(status=disc["status"], msg=str(disc.get("msg") or "")[:200], ts=now,
+                           devices=[d for d in devs[:256] if isinstance(d, dict)] or cur["devices"])
             self._placeholders(name)
+            self._sync_public()
             if p["alerted"]:
                 p["alerted"] = False
                 self.alerter.send("ok", "probe:" + name, f"✅ {p['label']} is reporting again",
                                   f"Sent {len(good)} saved round{'s' if len(good) != 1 else ''} of results.")
             elif first_report:
                 log(f"first report from probe '{name}'")
-            return {"ok": True, **({"managed": self.managed_for(name)} if p["rev"] != self.managed["rev"] else {})}
+            reply = {"ok": True}
+            if p["rev"] != self.managed["rev"]:
+                reply["managed"] = self.managed_for(name)
+            cur = self.discovery.get(name)
+            if cur and cur["status"] == "requested":
+                reply["scan"] = {"id": cur["id"], "range": cur["range"]}
+            return reply
 
     def check_probes(self):
         now = int(time.time())
@@ -1456,6 +1788,7 @@ class Monitor:
         hour0 = (now // 3600) * 3600 - 23 * 3600
         hosts = self.items["hosts"]
         out_s = []
+        pub = {}
         for s in self.items["services"].values():
             stale = self.probe_stale(s["source"])
             st = {} if stale else self.svc.get(s["id"], {})
@@ -1470,6 +1803,11 @@ class Monitor:
                       "ms": round(hrs[t][1], 1) if t in hrs and hrs[t][1] is not None else None}
                      for t in range(hour0, hour0 + 24 * 3600, 3600)]
             h = hosts.get(s.get("host") or "")
+            if s["id"].startswith("public:"):
+                pub[s.get("parent")] = {"id": s["id"], "url": s.get("target") or "", "up": st.get("up"),
+                                        "ms": round(st["ms"], 1) if st.get("ms") is not None else None,
+                                        "err": st.get("err", ""), "since": st.get("since"), "uptime": up}
+                continue
             out_s.append({
                 "id": s["id"], "name": s["name"], "group": s.get("group") or "", "check": s.get("check") or "",
                 "target": s.get("target") or "", "link": s.get("link") or "", "host": s.get("host") or None,
@@ -1478,6 +1816,8 @@ class Monitor:
                 "err": st.get("err", ""), "since": st.get("since"), "checked": st.get("checked"),
                 "uptime": up, "hours": hours, "ui": bool(s.get("ui")),
             })
+        for x in out_s:
+            x["public"] = pub.get(x["id"])
         out_h = []
         for h in hosts.values():
             stale = self.probe_stale(h["source"])
