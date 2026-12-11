@@ -164,6 +164,16 @@ In this setup, the page runs on your VPS so you can open it from anywhere. A **p
 - **Nothing is lost while the VPS is unreachable:** the probe keeps up to 2 days of results and sends them when the VPS is back, so the history has no gap. Late results go into the history without firing old alerts.
 - **More than one site:** add more `[[probes]]` blocks, for example one at your parents' place. Each probe gets its own name and token.
 
+## Add hosts and services in the page
+
+Click **Add or edit checks** at the top of the dashboard to add, change or remove hosts and services without touching any config file.
+
+- **Pick where each one is checked from.** Choose "Home" for anything on your LAN, or the VPS for public sites. A probe gets its list from the VPS with every report, so a change at home shows up within a minute, and you never edit config on the probe again.
+- **What you can add:** services (web page, open port or ping, optionally linked to a host and a group) and hosts (agent, ping only or node_exporter). UPS and smart plugs are still set in config.toml.
+- **Saved on the server** in `data/managed.json`, next to config.toml. A probe keeps its own copy, so it keeps checking while the VPS is unreachable.
+- **config.toml still works.** Anything listed there shows in the editor marked "config file", and you change it in the file.
+- **Editing is only on when the page has a password.** That's the default on a VPS. At home without a password, set `allow_edit = true` under `[general]` if only your LAN can reach the page.
+
 ## Discord DMs
 
 The dashboard can DM you from your own Discord bot. It takes about five minutes.
@@ -210,13 +220,15 @@ After you edit config.toml, restart the container with `docker compose restart`.
 - The dashboard has no login unless you set `password` under `[general]`. On a VPS, always set one. At home, keep it on your LAN or put it behind your reverse proxy with auth.
 - Probes log in with their own token, separate from the page password. A wrong token is refused and logged. Use a long random token, and a different one for each probe.
 - Agents answer anyone who can reach port 9101. They only expose usage numbers, but you can set `AGENT_TOKEN` in the systemd unit and `token = "..."` on the host to require a key, or firewall the port to the dashboard machine.
+- Anyone with the page password can add checks, which makes the server or a probe connect to any address they type. Keep the password to yourself.
 - Alert channel secrets (webhook URLs, bot tokens, SMTP passwords) live in config.toml. Don't commit it anywhere public.
 
 ## API
 
 - `GET /api/state` returns the live status of everything, plus 24 hours of hourly uptime per service and recent alerts.
 - `GET /api/history?type=service|host|ups&id=<id>&range=24h|7d|30d` returns the time series behind the charts.
-- `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`.
+- `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`. The reply carries the probe's hosts and services from the page when they've changed.
+- `GET /api/manage` and `POST /api/manage` back the editor. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
 - `GET /healthz` returns `ok`.
 
 Open the page with `?demo` to see it with example data.

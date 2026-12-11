@@ -15,6 +15,7 @@ listen = "0.0.0.0:8088"      # address:port for the dashboard
 interval = 60                # seconds between check rounds (10 minimum)
 retention_days = 35          # how much history to keep
 # password = "change-me"     # browser login for the dashboard (any username)
+# allow_edit = true          # "Add or edit checks" in the page; on by default when a password is set
 
 # Only for mode = "probe": where to report. name and token must match a
 # [[probes]] block in the server's config.

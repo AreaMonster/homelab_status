@@ -122,41 +122,168 @@ def load_config(path):
             seen.add(nid)
         return items
 
+    g.setdefault("allow_edit", bool(g["password"]))
     hosts = uniq(cfg.setdefault("hosts", []), "hosts")
     for h in hosts:
-        h.setdefault("disk_warn", a["disk_warn"])
-        h.setdefault("temp_warn", a["temp_warn"])
-        h.setdefault("drive_temp_warn", a.get("drive_temp_warn", 55))
-        h.setdefault("guest_alerts", True)
-        h.setdefault("alert", True)
-        h["has_power"] = bool(h.get("power"))
-        h["kind"] = ("local" if h.get("local") else "agent" if h.get("agent") else
-                     "exporter" if h.get("exporter") else "ping" if h.get("ping") else "none")
+        norm_host(h, a)
     host_ids = {h["id"] for h in hosts}
-
     svcs = uniq(cfg.setdefault("services", []), "services")
     for s in svcs:
-        if "check" not in s:
-            s["check"] = "http" if s.get("url") else "tcp" if s.get("port") else "ping"
-        if s["check"] == "http" and not s.get("url"):
-            raise SystemExit(f"config: service {s['name']} is an http check without a url")
-        if s["check"] in ("tcp", "ping") and not s.get("address"):
-            raise SystemExit(f"config: service {s['name']} needs an address")
-        if s["check"] == "tcp" and not s.get("port"):
-            raise SystemExit(f"config: service {s['name']} is a tcp check without a port")
-        if s.get("host") and s["host"] not in host_ids:
-            raise SystemExit(f"config: service {s['name']} names host '{s['host']}', which is not in [[hosts]]")
-        s.setdefault("timeout", 5)
-        s.setdefault("expect", "200-399,401,403")
-        s.setdefault("verify_tls", False)
-        s.setdefault("alert", True)
-        s.setdefault("group", "")
-        s["target"] = (s["url"] if s["check"] == "http" else
-                       f"{s['address']}:{s['port']}" if s["check"] == "tcp" else s["address"])
-        s.setdefault("link", s["url"] if s["check"] == "http" else "")
-
+        try:
+            norm_service(s, host_ids)
+        except ValueError as e:
+            raise SystemExit(f"config: {e}")
     uniq(cfg.setdefault("ups", []), "ups")
     return cfg
+
+
+def norm_host(h, a):
+    h.setdefault("disk_warn", a["disk_warn"])
+    h.setdefault("temp_warn", a["temp_warn"])
+    h.setdefault("drive_temp_warn", a.get("drive_temp_warn", 55))
+    h.setdefault("guest_alerts", True)
+    h.setdefault("alert", True)
+    h["has_power"] = bool(h.get("power"))
+    h["kind"] = ("local" if h.get("local") else "agent" if h.get("agent") else
+                 "exporter" if h.get("exporter") else "ping" if h.get("ping") else "none")
+    return h
+
+
+def norm_service(s, host_ids):
+    if "check" not in s:
+        s["check"] = "http" if s.get("url") else "tcp" if s.get("port") else "ping"
+    if s["check"] not in CHECK_TYPES:
+        raise ValueError(f"service {s['name']} has an unknown check '{s['check']}' (use http, tcp or ping)")
+    if s["check"] == "http" and not s.get("url"):
+        raise ValueError(f"service {s['name']} is an http check without a url")
+    if s["check"] in ("tcp", "ping") and not s.get("address"):
+        raise ValueError(f"service {s['name']} needs an address")
+    if s["check"] == "tcp" and not s.get("port"):
+        raise ValueError(f"service {s['name']} is a tcp check without a port")
+    if s.get("host") and s["host"] not in host_ids:
+        raise ValueError(f"service {s['name']} names host '{s['host']}', which is not in [[hosts]]")
+    s.setdefault("timeout", 5)
+    s.setdefault("expect", "200-399,401,403")
+    s.setdefault("verify_tls", False)
+    s.setdefault("alert", True)
+    s.setdefault("group", "")
+    s["target"] = (s["url"] if s["check"] == "http" else
+                   f"{s['address']}:{s['port']}" if s["check"] == "tcp" else s["address"])
+    s.setdefault("link", s["url"] if s["check"] == "http" else "")
+    return s
+
+
+CHECK_TYPES = ("http", "tcp", "ping")
+
+
+# --------------------------------------------------------------------------
+# Hosts and services added in the page
+# --------------------------------------------------------------------------
+# They're kept in data/managed.json on the server, next to whatever config.toml
+# lists. Each has a "site": "" for the server itself, or a probe's name. A probe
+# gets its own share in the reply to every report, keeps a copy in its own
+# data/managed.json (so it still works while the server is unreachable), and
+# checks them alongside its config.toml.
+
+def valid_address(a):
+    try:
+        ipaddress.ip_address(a)
+        return True
+    except ValueError:
+        return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,252}", a))
+
+
+def _clean_url(v, what, default_port=None, default_path=""):
+    v = str(v or "").strip()
+    if not v:
+        raise ValueError(f"Enter the {what}.")
+    if "://" not in v:
+        v = "http://" + v
+    u = urllib.parse.urlsplit(v)
+    if u.scheme not in ("http", "https") or not u.hostname or any(c.isspace() for c in v) or len(v) > 500:
+        raise ValueError(f"The {what} doesn't look like a web address.")
+    if default_port and u.port is None and not u.path.strip("/"):
+        v = f"{u.scheme}://{u.netloc}:{default_port}{default_path}"
+    return v
+
+
+def _clean_text(raw, key, limit):
+    v = str(raw.get(key) or "").strip()
+    if len(v) > limit:
+        raise ValueError(f"{key.capitalize()} is too long (at most {limit} characters).")
+    return v
+
+
+def clean_item(kind, raw, sites, site_hosts):
+    """Check one host or service typed in the page. Returns it in config.toml shape, plus "site".
+    Raises ValueError with a message for the person."""
+    if not isinstance(raw, dict):
+        raise ValueError("Nothing to save.")
+    name = _clean_text(raw, "name", 60)
+    if not name:
+        raise ValueError("Give it a name.")
+    site = str(raw.get("site") or "")
+    if site not in sites:
+        raise ValueError("Pick where it's checked from.")
+    out = {"name": name, "site": site, "alert": raw.get("alert") is not False}
+    link = str(raw.get("link") or "").strip()
+    if link:
+        out["link"] = _clean_url(link, "link")
+    if kind == "hosts":
+        typ = raw.get("type")
+        if typ == "agent":
+            out["agent"] = _clean_url(raw.get("address"), "agent address", 9101)
+            token = _clean_text(raw, "token", 200)
+            if token:
+                out["token"] = token
+            out["guest_alerts"] = raw.get("guest_alerts") is not False
+        elif typ == "exporter":
+            out["exporter"] = _clean_url(raw.get("address"), "node_exporter address", 9100, "/metrics")
+        elif typ == "ping":
+            addr = str(raw.get("address") or "").strip()
+            if not valid_address(addr):
+                raise ValueError("Enter an IP address or host name to ping.")
+            out["ping"] = addr
+        else:
+            raise ValueError("Pick how the host is checked.")
+        dw = raw.get("disk_warn")
+        if dw not in (None, ""):
+            dw = _num(dw)
+            if dw is None or not 50 <= dw <= 100:
+                raise ValueError("The disk warning level should be between 50 and 100 %.")
+            out["disk_warn"] = int(dw)
+        return out
+    check = raw.get("check")
+    if check == "http":
+        out["url"] = _clean_url(raw.get("url"), "URL")
+        kw = _clean_text(raw, "keyword", 100)
+        if kw:
+            out["keyword"] = kw
+        exp = str(raw.get("expect") or "").strip()
+        if exp:
+            if not re.fullmatch(r"\d{3}(-\d{3})?(\s*,\s*\d{3}(-\d{3})?)*", exp):
+                raise ValueError("OK status codes should look like 200-399,401.")
+            out["expect"] = exp.replace(" ", "")
+    elif check in ("tcp", "ping"):
+        addr = str(raw.get("address") or "").strip()
+        if not valid_address(addr):
+            raise ValueError("Enter an IP address or host name.")
+        out["address"] = addr
+        if check == "tcp":
+            port = _num(raw.get("port"))
+            if port is None or port != int(port) or not 1 <= port <= 65535:
+                raise ValueError("Enter a port between 1 and 65535.")
+            out["port"] = int(port)
+    else:
+        raise ValueError("Pick a check type.")
+    out["check"] = check
+    host = str(raw.get("host") or "")
+    if host:
+        if host not in site_hosts.get(site, {}):
+            raise ValueError("That host isn't checked from the same place. Pick another host or none.")
+        out["host"] = host
+    out["group"] = _clean_text(raw, "group", 40)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -292,7 +419,7 @@ def ping(address, timeout=3):
     try:
         ipaddress.ip_address(address)
     except ValueError:
-        if not re.fullmatch(r"[A-Za-z0-9.\-]+", address):
+        if not valid_address(address):
             return False, None, "Not a valid address"
     try:
         p = subprocess.run(["ping", "-c", "1", "-W", str(max(1, int(timeout))), address],
@@ -719,8 +846,8 @@ def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=
 # Monitor loop
 # --------------------------------------------------------------------------
 
-SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert")
-HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power")
+SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui")
+HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power", "ui")
 UPS_META = ("id", "name")
 KINDS = {"services": SVC_META, "hosts": HOST_META, "ups": UPS_META}
 
@@ -754,7 +881,13 @@ class Monitor:
             for it in cfg[kind]:
                 self.items[kind][it["id"]] = {**{k: it.get(k) for k in KINDS[kind]}, "location": loc, "source": ""}
         self.probes = {p["name"]: {"label": p["label"], "token": p["token"], "last": None, "interval": None,
-                                   "alerted": False, "version": ""} for p in cfg["probes"]}
+                                   "alerted": False, "version": "", "rev": None} for p in cfg["probes"]}
+        # what config.toml lists; hosts and services added in the page come on top
+        self.base = {"hosts": list(cfg["hosts"]), "services": list(cfg["services"])}
+        self._managed_file = os.path.join(cfg["general"]["data_dir"], "managed.json")
+        self.managed = {"rev": "", "hosts": [], "services": []}
+        self._load_managed()
+        self.apply_managed()
         # probe mode: rounds waiting to be sent to the server
         self.outbox = deque(maxlen=max(10, 2 * 86400 // cfg["general"]["interval"]))
         self._push_ok = None
@@ -790,6 +923,184 @@ class Monitor:
             os.replace(tmp, self._state_file)
         except OSError as e:
             log("could not save alert state:", e)
+
+    # ---- hosts and services added in the page ----
+    @property
+    def can_edit(self):
+        return self.mode == "server" and bool(self.cfg["general"].get("allow_edit"))
+
+    def _load_managed(self):
+        try:
+            with open(self._managed_file) as f:
+                m = json.load(f)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            log("could not read managed.json, ignoring it:", e)
+            return
+        if isinstance(m, dict):
+            self.managed = {"rev": str(m.get("rev") or ""),
+                            **{k: [x for x in m.get(k) or [] if isinstance(x, dict) and x.get("id") and x.get("name")]
+                               for k in ("hosts", "services")}}
+
+    def _save_managed(self):
+        tmp = self._managed_file + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.managed, f, indent=1)
+        os.replace(tmp, self._managed_file)
+
+    def _materialize(self, kind, raw, host_ids):
+        """A stored page item as a config entry, or None if it can't be used here."""
+        it = {k: v for k, v in raw.items() if k != "site"}
+        it["ui"] = True
+        try:
+            if kind == "hosts":
+                return norm_host(it, self.cfg["alerts"])
+            if it.get("host") and it["host"] not in host_ids:
+                it.pop("host")  # its host was removed; keep checking the service
+            return norm_service(it, host_ids)
+        except (ValueError, KeyError, TypeError) as e:
+            log(f"skipping '{raw.get('name')}' from the page: {e}")
+            return None
+
+    def _mine(self, raw):
+        # On the server, only site "" is checked here. A probe is sent only its own share.
+        return self.mode == "probe" or not raw.get("site")
+
+    def apply_managed(self):
+        """Rebuild this machine's own host and service lists: config.toml plus the page's."""
+        hosts = list(self.base["hosts"])
+        ids = {h["id"] for h in hosts}
+        for raw in self.managed["hosts"]:
+            if self._mine(raw) and raw["id"] not in ids:
+                h = self._materialize("hosts", raw, ids)
+                if h:
+                    hosts.append(h)
+                    ids.add(h["id"])
+        svcs = list(self.base["services"])
+        sids = {x["id"] for x in svcs}
+        for raw in self.managed["services"]:
+            if self._mine(raw) and raw["id"] not in sids:
+                sv = self._materialize("services", raw, ids)
+                if sv:
+                    svcs.append(sv)
+                    sids.add(sv["id"])
+        loc = self.cfg["general"]["location"]
+        with self.lock:
+            self.cfg["hosts"], self.cfg["services"] = hosts, svcs
+            for kind in ("hosts", "services"):
+                for gid in [g for g, m in self.items[kind].items() if not m["source"]]:
+                    del self.items[kind][gid]
+                for it in self.cfg[kind]:
+                    self.items[kind][it["id"]] = {**{k: it.get(k) for k in KINDS[kind]}, "location": loc, "source": ""}
+            if self.mode == "server":
+                for name in self.probes:
+                    self._placeholders(name)
+
+    def _placeholders(self, name):
+        """Show a probe's new page items right away, until the probe has picked them up."""
+        p = self.probes[name]
+        if p["rev"] == self.managed["rev"]:
+            return
+        prefix = name + "."
+        host_ids = {g[len(prefix):] for g in self.items["hosts"] if g.startswith(prefix)}
+        for raw in self.managed["hosts"]:
+            if raw.get("site") == name:
+                host_ids.add(raw["id"])
+        for kind in ("hosts", "services"):
+            for raw in self.managed[kind]:
+                if raw.get("site") != name or prefix + raw["id"] in self.items[kind]:
+                    continue
+                it = self._materialize(kind, raw, host_ids)
+                if not it:
+                    continue
+                m = {k: it.get(k) for k in KINDS[kind]}
+                m["id"] = prefix + it["id"]
+                if m.get("host"):
+                    m["host"] = prefix + m["host"]
+                m["location"], m["source"] = p["label"], name
+                self.items[kind][m["id"]] = m
+
+    def manage_info(self):
+        """What the page's editor needs: places, their hosts, and the page-added items."""
+        with self.lock:
+            sites = [{"id": "", "label": self.cfg["general"]["location"] or "This server"}]
+            sites += [{"id": n, "label": p["label"], "reporting": not self.probe_stale(n)} for n, p in self.probes.items()]
+            hosts = {s["id"]: [] for s in sites}
+            for gid, m in self.items["hosts"].items():
+                src = m["source"]
+                if src in hosts:
+                    hosts[src].append({"id": gid[len(src) + 1:] if src else gid, "name": m["name"]})
+            for raw in self.managed["hosts"]:   # new ones the probe hasn't picked up yet
+                lst = hosts.get(raw.get("site") or "")
+                if lst is not None and not any(h["id"] == raw["id"] for h in lst):
+                    lst.append({"id": raw["id"], "name": raw["name"]})
+            return {"enabled": self.can_edit, "rev": self.managed["rev"], "sites": sites, "site_hosts": hosts,
+                    "hosts": self.managed["hosts"], "services": self.managed["services"]}
+
+    def manage(self, req):
+        """Save or delete one page item. Returns a reply for the page; raises ValueError for the person."""
+        op, kind = req.get("op"), req.get("kind")
+        if kind not in ("hosts", "services") or op not in ("save", "delete"):
+            raise ValueError("Unknown request.")
+        with self.lock:
+            info = self.manage_info()
+            sites = {s["id"] for s in info["sites"]}
+            items = self.managed[kind]
+            ident = str(req.get("id") or "")
+            old = next((x for x in items if x["id"] == ident), None) if ident else None
+            if ident and not old:
+                raise ValueError("That item isn't there any more. Reload the page.")
+            note = ""
+            if op == "delete":
+                items.remove(old)
+                gid = (old["site"] + "." if old.get("site") else "") + old["id"]
+                (self.svc if kind == "services" else self.host).pop(gid, None)
+                self.items[kind].pop(gid, None)
+                if kind == "hosts":
+                    linked = [x for x in self.managed["services"] if x.get("site") == old.get("site") and x.get("host") == old["id"]]
+                    for x in linked:
+                        x.pop("host", None)
+                    if linked:
+                        note = f"{len(linked)} service{'s' if len(linked) != 1 else ''} no longer linked to it."
+                result = None
+            else:
+                site_hosts = {k: {h["id"] for h in v} for k, v in info["site_hosts"].items()}
+                item = clean_item(kind, req.get("item"), sites, site_hosts)
+                if old:
+                    item["id"] = old["id"]
+                    items[items.index(old)] = item
+                else:
+                    taken = {x["id"] for x in items} | {x["id"] for x in self.base[kind]}
+                    base = "ui-" + (slug(item["name"]) or "item")
+                    i, nid = 2, base
+                    while nid in taken:
+                        nid, i = f"{base}-{i}", i + 1
+                    item["id"] = nid
+                    items.append(item)
+                result = item
+            self.managed["rev"] = f"{time.time_ns():x}"
+            self._save_managed()
+            self.apply_managed()
+            return {"ok": True, "item": result, "note": note, "rev": self.managed["rev"]}
+
+    def managed_for(self, name):
+        return {"rev": self.managed["rev"],
+                **{k: [{f: v for f, v in x.items() if f != "site"} for x in self.managed[k] if x.get("site") == name]
+                   for k in ("hosts", "services")}}
+
+    def take_managed(self, m):
+        """Probe side: the server sent a new list of page items for this probe."""
+        if not isinstance(m, dict) or not isinstance(m.get("rev"), str):
+            return
+        self.managed = {"rev": m["rev"], **{k: [x for x in m.get(k) or [] if isinstance(x, dict) and x.get("id") and x.get("name")]
+                                            for k in ("hosts", "services")}}
+        try:
+            self._save_managed()
+        except OSError as e:
+            log("could not save managed.json:", e)
+        self.apply_managed()
+        log(f"picked up {len(self.managed['hosts'])} hosts and {len(self.managed['services'])} services from the page")
 
     # ---- collecting (this machine's own checks) ----
     def collect(self):
@@ -911,12 +1222,12 @@ class Monitor:
         while self.outbox:
             batch = list(self.outbox)[:120]
             body = json.dumps({"probe": pr["name"], "version": 1, "interval": self.cfg["general"]["interval"],
-                               "meta": self.meta_payload(), "rounds": batch}).encode()
+                               "managed_rev": self.managed["rev"], "meta": self.meta_payload(), "rounds": batch}).encode()
             req = urllib.request.Request(url, data=body, method="POST", headers={
                 "User-Agent": UA, "Content-Type": "application/json", "Authorization": f"Bearer {pr['token']}"})
             try:
                 with urllib.request.urlopen(req, timeout=20, context=_ssl_ctx(pr.get("verify_tls", True))) as r:
-                    r.read()
+                    reply = r.read(8 << 20)
             except Exception as e:  # noqa: BLE001
                 msg = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else _short_err(e)
                 if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
@@ -927,6 +1238,12 @@ class Monitor:
                 return
             for _ in batch:
                 self.outbox.popleft()
+            try:
+                reply = json.loads(reply)
+            except ValueError:
+                reply = {}
+            if isinstance(reply, dict) and "managed" in reply:
+                self.take_managed(reply["managed"])
             if self._push_ok is not True:
                 log(f"reporting to {pr['server']} as '{pr['name']}'")
             self._push_ok = True
@@ -943,13 +1260,17 @@ class Monitor:
             for kind, keys in KINDS.items():
                 for gid in [g for g in self.items[kind] if g.startswith(prefix)]:
                     del self.items[kind][gid]
+                ui_ids = {x["id"] for x in self.managed.get(kind, []) if x.get("site") == name}
                 for it in (meta.get(kind) or [])[:500]:
                     if not isinstance(it, dict) or not it.get("id") or not it.get("name"):
                         continue
+                    if it.get("ui") is True and str(it["id"]) not in ui_ids:
+                        continue  # deleted in the page; the probe drops it with this reply
                     m = {k: it.get(k) for k in keys}
                     m["id"] = prefix + str(it["id"])
                     if kind == "services" and m.get("host"):
                         m["host"] = prefix + str(m["host"])
+                    m["ui"] = m.get("ui") is True
                     if kind == "services":
                         m["alert"] = m.get("alert") is not False
                     if kind == "hosts":
@@ -969,13 +1290,16 @@ class Monitor:
                 fresh = idx == len(good) - 1 and r["ts"] >= now - 3 * iv
                 self.ingest(r, prefix, live=fresh)
             first_report = p["last"] is None
-            p.update(last=now, interval=iv)
+            rev = payload.get("managed_rev")
+            p.update(last=now, interval=iv, rev=rev if isinstance(rev, str) else None)
+            self._placeholders(name)
             if p["alerted"]:
                 p["alerted"] = False
                 self.alerter.send("ok", "probe:" + name, f"✅ {p['label']} is reporting again",
                                   f"Sent {len(good)} saved round{'s' if len(good) != 1 else ''} of results.")
             elif first_report:
                 log(f"first report from probe '{name}'")
+            return {"ok": True, **({"managed": self.managed_for(name)} if p["rev"] != self.managed["rev"] else {})}
 
     def check_probes(self):
         now = int(time.time())
@@ -1152,7 +1476,7 @@ class Monitor:
                 "host_name": h["name"] if h else None, "location": s["location"], "stale": stale,
                 "up": st.get("up"), "ms": round(st["ms"], 1) if st.get("ms") is not None else None,
                 "err": st.get("err", ""), "since": st.get("since"), "checked": st.get("checked"),
-                "uptime": up, "hours": hours,
+                "uptime": up, "hours": hours, "ui": bool(s.get("ui")),
             })
         out_h = []
         for h in hosts.values():
@@ -1165,7 +1489,7 @@ class Monitor:
                 "since": st.get("since"), "err": st.get("err", ""), "data": st.get("data") or {},
                 "watts": st.get("watts"), "ping": st.get("ping"), "checked": st.get("checked"),
                 "disk_warn": h["disk_warn"], "temp_warn": h["temp_warn"], "drive_temp_warn": h.get("drive_temp_warn", 55),
-                "has_power": bool(h.get("has_power")),
+                "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")),
             })
         out_u = []
         for u in self.items["ups"].values():
@@ -1183,7 +1507,8 @@ class Monitor:
               self.store.q("SELECT ts, level, ref, title, body FROM events WHERE ts>=? ORDER BY ts DESC LIMIT 40", (now - 7 * 86400,))]
         return {"title": self.cfg["general"]["title"], "now": now, "interval": self.cfg["general"]["interval"],
                 "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
-                "locations": locations, "events": ev, "alert_channels": self.alerter.channels()}
+                "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
+                "can_edit": self.can_edit}
 
     def history(self, kind, ident, rng):
         span, b = RANGES.get(rng, RANGES["24h"])
@@ -1279,11 +1604,19 @@ def make_handler(mon, cfg):
                 if res is None:
                     return self._send(400, b'{"error":"bad type"}')
                 return self._send(200, json.dumps(res).encode())
+            if u.path == "/api/manage":
+                info = mon.manage_info()
+                if not info["enabled"]:
+                    info.update(hosts=[], services=[])
+                return self._send(200, json.dumps(info).encode())
             self._send(404, b"Not found", "text/plain")
 
         def do_POST(self):
+            path = urllib.parse.urlparse(self.path).path
+            if path == "/api/manage":
+                return self._manage()
             # Probes report here. They authenticate with their own token, not the page password.
-            if urllib.parse.urlparse(self.path).path != "/api/push":
+            if path != "/api/push":
                 return self._send(404, b"Not found", "text/plain")
             auth = self.headers.get("Authorization", "")
             try:
@@ -1304,11 +1637,42 @@ def make_handler(mon, cfg):
                 log(f"rejected a report from {self.client_address[0]} (unknown probe or wrong token)")
                 return self._send(403, b'{"error":"unknown probe or wrong token"}')
             try:
-                mon.receive(name, payload)
+                reply = mon.receive(name, payload)
             except (ValueError, TypeError, KeyError) as e:
                 return self._send(400, json.dumps({"error": str(e)[:200]}).encode())
             cache["t"] = 0
-            self._send(200, b'{"ok":true}')
+            self._send(200, json.dumps(reply).encode())
+
+        def _manage(self):
+            if not self._authed():
+                return
+            # A custom header can't be sent cross-site without permission, so another
+            # site you visit can't make your browser edit the lab behind your back.
+            if self.headers.get("X-Homelab-Edit") != "1" or "json" not in self.headers.get("Content-Type", ""):
+                return self._send(403, b'{"error":"Edits must come from the dashboard page."}')
+            if not mon.can_edit:
+                return self._send(403, json.dumps({"error": "Editing is off. Set a password in config.toml, "
+                                                   "or allow_edit = true under [general]."}).encode())
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = -1
+            if not 0 < n <= 64 << 10:
+                return self._send(413, b'{"error":"Request too large."}')
+            try:
+                req = json.loads(self.rfile.read(n))
+                if not isinstance(req, dict):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b'{"error":"Not JSON."}')
+            try:
+                res = mon.manage(req)
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}).encode())
+            except OSError as e:
+                return self._send(500, json.dumps({"error": f"Couldn't save: {e}"}).encode())
+            cache["t"] = 0
+            self._send(200, json.dumps(res).encode())
 
         def log_message(self, *a):
             pass

@@ -62,6 +62,7 @@ section{margin-top:34px}
 .strip i:hover,.strip i:focus-visible{outline:2px solid var(--ink);outline-offset:0}
 .stripax{display:flex;justify-content:space-between;color:var(--mute);font-size:13px}
 .tile .ft{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.tile .ft>span:last-child{display:flex;gap:4px;flex:none}
 .err{color:var(--rose);font-size:13px}
 .hosts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,370px),1fr));gap:14px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
@@ -132,6 +133,32 @@ details.more summary svg{width:14px;height:14px}
 .guests td svg{width:13px;height:13px;vertical-align:-2px}
 .guests tr.off td{color:var(--mute)}
 .note{color:var(--mute);font-size:13px;margin-top:8px}
+.topr{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button.pri{background:var(--rose);border-color:var(--rose);color:#1a0f1f;font-weight:600}
+button.pri:hover{border-color:var(--ink)}
+button.danger{color:var(--rose)}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+.mlist{list-style:none;margin:0;padding:0}
+.mlist li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 2px;border-bottom:1px solid #2f2234}
+.mlist small{display:block;color:var(--mute);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{flex:none;font-size:12px;color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:1px 7px;white-space:nowrap}
+.okmsg{margin:14px 0 4px;padding:10px 14px;border-radius:10px;background:#0aac2318;border:1px solid #0aac2355;font-size:14px}
+.form{display:grid;gap:16px;margin-top:16px}
+.form label{display:grid;gap:6px;font-size:14px;color:var(--mute)}
+.form input:not([type=checkbox]),.form select{font:15px Inter,system-ui,sans-serif;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:#150b19;color:var(--ink);width:100%}
+.form input::placeholder{color:#8a7894}
+.form .two{display:grid;grid-template-columns:minmax(0,1fr) 130px;gap:12px}
+.form label.chk{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:15px;cursor:pointer}
+.form input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--rose)}
+.form .hint{font-size:13px;color:var(--mute)}
+.form details{border-top:1px solid var(--line);padding-top:6px}
+.form details summary{cursor:pointer;min-height:36px;display:flex;align-items:center;color:var(--mute);font-size:14px}
+.form details>div{display:grid;gap:16px;margin-top:8px}
+.formerr{color:var(--rose);font-size:14px;padding:10px 14px;border:1px solid var(--crit);border-radius:10px}
+.formerr:empty{display:none}
+.form [hidden]{display:none!important}
+dialog .hd>button{flex:none}
+.card .ft{display:flex;justify-content:flex-end;margin-top:8px}
 @media(max-width:600px){.mt{grid-template-columns:76px minmax(0,1fr) 96px}.stats{gap:8px 24px}}
 @media(prefers-reduced-motion:reduce){svg.plot{transition:none}}
 </style>
@@ -143,8 +170,11 @@ details.more summary svg{width:14px;height:14px}
       <h1 id="title">Homelab status</h1>
       <p class="sub" id="headline">Loading…</p>
     </div>
-    <div class="seg rng" role="group" aria-label="Time range" id="range">
-      <button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
+    <div class="topr">
+      <button id="editBtn" hidden>Add or edit checks</button>
+      <div class="seg rng" role="group" aria-label="Time range" id="range">
+        <button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
+      </div>
     </div>
   </div>
   <div class="demo" id="demo">Showing example data for a sample lab. Run the collector on your network and open its address to see your own services.</div>
@@ -178,6 +208,10 @@ details.more summary svg{width:14px;height:14px}
     <button class="sm" data-r="24h">24 hours</button><button class="sm" data-r="7d">7 days</button><button class="sm" data-r="30d">30 days</button>
   </div>
   <div id="dlgBody"></div>
+</dialog>
+<dialog id="mgDlg" aria-labelledby="mgTitle">
+  <div class="hd"><div><h2 id="mgTitle">Hosts and services</h2><p class="sub" id="mgSub"></p></div><button class="ghost sm" id="mgClose">Close</button></div>
+  <div id="mgBody"></div>
 </dialog>
 <div class="tip" id="stripTip" role="tooltip"></div>
 
@@ -320,7 +354,8 @@ function render(){
   const off=hosts.filter(h=>h.online===false);
   document.title=(down.length?`(${down.length} down) `:'')+S.title+' status';
   $('#title').textContent=S.title+' status';
-  $('#headline').textContent=!svcs.length&&!hosts.length?'Nothing configured yet. Add services and hosts to config.toml.':
+  $('#editBtn').hidden=!(full.can_edit&&!demo);
+  $('#headline').textContent=!svcs.length&&!hosts.length?(full.can_edit?'Nothing to check yet. Use "Add or edit checks" to add your services and hosts.':'Nothing configured yet. Add services and hosts to config.toml.'):
     down.length||off.length?[down.length?`${down.length} of ${svcs.length} services down`:'',off.length?`${off.length} host${off.length>1?'s':''} offline`:''].filter(Boolean).join(', ')+'.'
     :`All ${svcs.length} services up and ${hosts.length} hosts online.`;
   // headline stats
@@ -351,6 +386,7 @@ const multiLoc=()=>(full?.locations||[]).filter(l=>l.name).length>1&&!loc;
 const locTag=x=>multiLoc()&&x.location?`<span class="loc">${esc(x.location)}</span>`:'';
 const safeUrl=u=>/^https?:\/\//i.test(u||'')?u:'';
 const staleTxt=x=>`No data: ${x.location||'the probe'} stopped reporting`;
+const canEdit=x=>full.can_edit&&!demo&&x.ui;
 
 const rangeName=()=>({'24h':'24 hours','7d':'7 days','30d':'30 days'})[range];
 
@@ -368,8 +404,8 @@ function renderServices(){
       ${stripHTML(s.hours.map(h=>({...h,b:3600})))}
       <div class="stripax"><span>24 h ago</span><span>now</span></div>
       <div class="ft">${s.stale?`<span class="empty" style="font-size:13px">${esc(staleTxt(s))}</span>`:s.up===false?`<span class="err">${esc(s.err||'No response')} · since ${esc(fmtTime(s.since))}</span>`:`<span class="empty" style="font-size:13px">${s.since?(s.up?'Up':'Down')+' for '+esc(fmtDur(nowS()-s.since)):''}</span>`}
-      <button class="sm ghost" data-hist="${esc(s.id)}">History</button></div></article>`;};
-  $('#services').innerHTML=S.services.length?names.map(g=>(names.length>1||g?`<h3 class="grp">${esc(g||'Other')}</h3>`:'')+`<div class="tiles">${groups[g].map(tile).join('')}</div>`).join(''):'<p class="empty">No services yet. Add [[services]] to config.toml, or import them from the planner.</p>';
+      <span>${canEdit(s)?`<button class="sm ghost" data-edit="services|${esc(s.id)}">Edit</button>`:''}<button class="sm ghost" data-hist="${esc(s.id)}">History</button></span></div></article>`;};
+  $('#services').innerHTML=S.services.length?names.map(g=>(names.length>1||g?`<h3 class="grp">${esc(g||'Other')}</h3>`:'')+`<div class="tiles">${groups[g].map(tile).join('')}</div>`).join(''):`<p class="empty">No services yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[services]] to config.toml, or import them from the planner.'}</p>`;
   $('#svcNote').textContent='Click a name to open the service. Each bar segment is one hour.';
 }
 
@@ -403,7 +439,8 @@ function renderHosts(){
       <div class="chart" data-chart="${esc(h.id)}|pct"></div>
       <div class="chart" data-chart="${esc(h.id)}|temp" hidden></div>
       <div class="chart" data-chart="${esc(h.id)}|watts" hidden></div>
-    </article>`;}).join('')||'<p class="empty">No hosts yet. Add [[hosts]] to config.toml.</p>';
+      ${canEdit(h)?`<div class="ft"><button class="sm ghost" data-edit="hosts|${esc(h.id)}">Edit</button></div>`:''}
+    </article>`;}).join('')||`<p class="empty">No hosts yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[hosts]] to config.toml.'}</p>`;
   $('#hostNote').textContent='Charts show the selected range. Hover or use arrow keys for exact values.';
   // reuse already-drawn charts so a refresh doesn't flash
   for(const c of box.querySelectorAll('[data-chart]'))if(keep[c.dataset.chart]&&keep[c.dataset.chart]._range===range){c.replaceWith(keep[c.dataset.chart]);}
@@ -474,6 +511,132 @@ async function openHistory(id){
 $('#dlgClose').onclick=()=>$('#svcDlg').close();
 $('#svcDlg').addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-hist]');if(b)openHistory(b.dataset.hist);});
+
+// ---------- adding and editing hosts and services ----------
+// Items added here live on the server (data/managed.json). Ones checked from home
+// are sent to the probe with its next report, so they show up within a minute.
+let mg=null;
+const mgDlg=$('#mgDlg');
+const gidOf=r=>(r.site?r.site+'.':'')+r.id;
+const siteLabel=id=>(mg.sites.find(s=>s.id===id)||{}).label||id||'this server';
+const KIND_TXT={agent:'agent',exporter:'node_exporter',local:'this machine',ping:'ping only',none:'power only'};
+async function mgPost(body){
+  const r=await fetch('api/manage',{method:'POST',headers:{'Content-Type':'application/json','X-Homelab-Edit':'1'},body:JSON.stringify(body)});
+  let j={};try{j=await r.json();}catch(_){}
+  if(!r.ok)throw new Error(j.error||`The server answered ${r.status}.`);
+  return j;
+}
+async function openManage(editKey){
+  try{mg=await getJSON('api/manage');}catch(_){mg=null;}
+  if(!mgDlg.open)mgDlg.showModal();
+  if(!mg||!mg.enabled){$('#mgSub').textContent='';$('#mgBody').innerHTML='<p class="err">Editing isn\'t available. Set a password in config.toml (or allow_edit = true under [general]) and restart.</p>';return;}
+  if(editKey)showForm(editKey.split('|')[0],editKey);else showList();
+}
+function showList(msg){
+  const rec=new Set([...mg.services.map(r=>'services|'+gidOf(r)),...mg.hosts.map(r=>'hosts|'+gidOf(r))]);
+  const many=mg.sites.length>1;
+  const byName=(a,b)=>(a.location||'').localeCompare(b.location||'')||a.name.localeCompare(b.name);
+  const row=(kind,x,sub)=>{const k=kind+'|'+x.id;return `<li><div style="min-width:0">${esc(x.name)}<small>${esc(sub)}</small></div>${rec.has(k)?`<button class="sm" data-mg-edit="${esc(k)}" aria-label="Edit ${esc(x.name)}">Edit</button>`:'<span class="tag" title="Listed in config.toml. Change it there.">config file</span>'}</li>`;};
+  $('#mgTitle').textContent='Hosts and services';
+  $('#mgSub').textContent='Add, change or remove what gets checked. Items from config.toml show here too, but you change those in the file.';
+  $('#mgBody').innerHTML=`${msg?`<p class="okmsg" role="status">${esc(msg)}</p>`:''}
+    <div class="acts" style="margin-top:16px"><button class="pri" data-mg-new="services">Add service</button><button data-mg-new="hosts">Add host</button></div>
+    <h3 class="grp">Services</h3><ul class="mlist">${[...full.services].sort(byName).map(s=>row('services',s,[many?s.location:'',s.check.toUpperCase(),s.target].filter(Boolean).join(' · '))).join('')||'<li class="empty">None yet.</li>'}</ul>
+    <h3 class="grp">Hosts</h3><ul class="mlist">${[...full.hosts].sort(byName).map(h=>row('hosts',h,[many?h.location:'',KIND_TXT[h.kind]||h.kind].filter(Boolean).join(' · '))).join('')||'<li class="empty">None yet.</li>'}</ul>`;
+}
+function showForm(kind,key){
+  const list=kind==='services'?mg.services:mg.hosts;
+  const r=key?list.find(x=>kind+'|'+gidOf(x)===key):null;
+  if(key&&!r){showList('That item was removed in the meantime.');return;}
+  const probe=mg.sites.find(s=>s.id);
+  const v=r||{site:probe?probe.id:'',alert:true,guest_alerts:true,check:'http'};
+  const htype=r?(r.agent?'agent':r.exporter?'exporter':'ping'):'agent';
+  const opt=(val,label,cur)=>`<option value="${esc(val)}"${val===cur?' selected':''}>${esc(label)}</option>`;
+  const site=mg.sites.length>1?`<label>Checked from<select name="site">${mg.sites.map(s=>opt(s.id,s.label+(s.id&&s.reporting===false?' (not reporting right now)':''),v.site||'')).join('')}</select>
+      <span class="hint">Pick the place that can reach it. Things on your home network are checked from home.</span></label>`:`<input type="hidden" name="site" value="${esc(mg.sites[0].id)}">`;
+  const groups=[...new Set(full.services.map(s=>s.group).filter(Boolean))].sort();
+  const noun=kind==='services'?'service':'host';
+  let fields;
+  if(kind==='services'){
+    fields=`<label>Name<input name="name" maxlength="60" value="${esc(v.name)}" placeholder="Jellyfin" autocomplete="off"></label>
+    ${site}
+    <label>How to check it<select name="check">${opt('http','Load a web page (HTTP)',v.check)}${opt('tcp','Connect to a port (TCP)',v.check)}${opt('ping','Ping it',v.check)}</select></label>
+    <label data-for="http">URL<input name="url" value="${esc(v.url)}" placeholder="http://192.168.1.20:8096" inputmode="url" autocomplete="off">
+      <span class="hint">Any answer from 200 to 399, or 401/403 (a login page), counts as up.</span></label>
+    <div class="two" data-for="tcp"><label>Address<input name="address" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label><label>Port<input name="port" value="${esc(v.port)}" inputmode="numeric" placeholder="22"></label></div>
+    <label data-for="ping">Address<input name="address_ping" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label>
+    <label>Runs on host<select name="host"></select><span class="hint">Optional. Groups it under that host's name.</span></label>
+    <label>Group<input name="group" list="mgGroups" maxlength="40" value="${esc(v.group)}" placeholder="Media" autocomplete="off"><datalist id="mgGroups">${groups.map(g=>`<option value="${esc(g)}">`).join('')}</datalist></label>
+    <label class="chk"><input type="checkbox" name="alert"${v.alert!==false?' checked':''}>Send an alert when it goes down</label>
+    <details data-for="http"${v.keyword||v.expect||v.link?' open':''}><summary>More options</summary><div>
+      <label>Page must contain<input name="keyword" maxlength="100" value="${esc(v.keyword)}" placeholder="Healthy"><span class="hint">Optional. Counts it as down if this text is missing.</span></label>
+      <label>OK status codes<input name="expect" value="${esc(v.expect)}" placeholder="200-399,401,403"></label>
+      <label>Link<input name="link" value="${esc(v.link)}" placeholder="Opens when you click the name. Defaults to the URL." inputmode="url"></label>
+    </div></details>`;
+  }else{
+    fields=`<label>Name<input name="name" maxlength="60" value="${esc(v.name)}" placeholder="NAS" autocomplete="off"></label>
+    ${site}
+    <label>How to check it<select name="type">${opt('agent','Agent (installed with install.sh)',htype)}${opt('ping','Ping only (router, switch, printer)',htype)}${opt('exporter','node_exporter',htype)}</select></label>
+    <label>Address<input name="address" value="${esc(v.agent||v.exporter||v.ping)}" autocomplete="off" inputmode="url">
+      <span class="hint" data-for="agent">The machine's IP, like 192.168.1.50. Port 9101 is added for you.</span>
+      <span class="hint" data-for="exporter">The machine's IP, like 192.168.1.50. Port 9100 is added for you.</span>
+      <span class="hint" data-for="ping">An IP address or host name.</span></label>
+    <label>Web UI link<input name="link" value="${esc(v.link)}" placeholder="https://192.168.1.241:8006" inputmode="url" autocomplete="off"><span class="hint">Optional. Opens when you click the name.</span></label>
+    <label class="chk"><input type="checkbox" name="alert"${v.alert!==false?' checked':''}>Send an alert when it goes offline or a disk fills up</label>
+    <label class="chk" data-for="agent"><input type="checkbox" name="guest_alerts"${v.guest_alerts!==false?' checked':''}>Alert when one of its VMs or containers stops (Proxmox)</label>
+    <details data-for="agent exporter"${v.token||v.disk_warn?' open':''}><summary>More options</summary><div>
+      <label data-for="agent">Agent token<input name="token" type="password" value="${esc(v.token)}" autocomplete="off"><span class="hint">Only if you installed the agent with AGENT_TOKEN.</span></label>
+      <label>Disk warning at<input name="disk_warn" inputmode="numeric" value="${esc(v.disk_warn)}" placeholder="90"><span class="hint">Percent full.</span></label>
+    </div></details>`;
+  }
+  $('#mgTitle').textContent=(r?'Edit ':'Add a ')+noun;
+  $('#mgSub').textContent=r?'':kind==='services'?'Something with a web page or an open port, like Jellyfin or SSH.':'A machine. With the agent you get CPU, memory, disks and temperatures; without, just whether it answers a ping.';
+  $('#mgBody').innerHTML=`<form class="form" novalidate>${fields}
+    <p class="formerr" role="alert"></p>
+    <div class="acts" style="justify-content:space-between">
+      <span>${r?'<button type="button" class="danger" data-mg-del>Delete</button>':''}</span>
+      <span class="acts" style="margin:0"><button type="button" data-mg-back>Cancel</button><button class="pri" type="submit">${r?'Save':'Add '+noun}</button></span>
+    </div></form>`;
+  const f=$('#mgBody form');
+  const fillHosts=()=>{if(!f.host)return;const hs=mg.site_hosts[f.site.value]||[];
+    f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';};
+  const sync=()=>{const t=kind==='services'?f.check.value:f.type.value;
+    for(const el of f.querySelectorAll('[data-for]'))el.hidden=!el.dataset.for.split(' ').includes(t);
+    if(kind==='hosts')f.address.placeholder=t==='ping'?'192.168.1.1':'192.168.1.50';};
+  f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='check'||e.target.name==='type')sync();});
+  fillHosts();sync();f.name.focus();
+  f.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const item=Object.fromEntries(new FormData(f));
+    item.alert=f.alert.checked;if(f.guest_alerts)item.guest_alerts=f.guest_alerts.checked;
+    if(kind==='services'&&item.check==='ping')item.address=item.address_ping;
+    delete item.address_ping;
+    const btn=f.querySelector('[type=submit]');btn.disabled=true;
+    try{
+      const res=await mgPost({op:'save',kind,id:r?r.id:'',item});
+      await afterChange(`${r?'Saved':'Added'} "${res.item.name}". `+(res.item.site?`${siteLabel(res.item.site)} picks it up with its next report, within a minute.`:'The first check runs within a minute.'));
+    }catch(err){f.querySelector('.formerr').textContent=err.message;btn.disabled=false;}
+  });
+  const del=f.querySelector('[data-mg-del]');
+  if(del)del.addEventListener('click',async()=>{
+    if(!del.dataset.armed){del.dataset.armed=1;del.textContent=`Click again to delete "${r.name}"`;setTimeout(()=>{if(del.isConnected){delete del.dataset.armed;del.textContent='Delete';}},5000);return;}
+    try{const res=await mgPost({op:'delete',kind,id:r.id});await afterChange(`Deleted "${r.name}". Its history stays in the database until it ages out. ${res.note||''}`);}
+    catch(err){f.querySelector('.formerr').textContent=err.message;}
+  });
+}
+async function afterChange(msg){
+  await refresh();
+  try{mg=await getJSON('api/manage');}catch(_){}
+  showList(msg);
+}
+$('#editBtn').onclick=()=>openManage();
+$('#mgClose').onclick=()=>mgDlg.close();
+$('#mgBody').addEventListener('click',e=>{
+  const n=e.target.closest('[data-mg-new]');if(n){showForm(n.dataset.mgNew,'');return;}
+  const ed=e.target.closest('[data-mg-edit]');if(ed){showForm(ed.dataset.mgEdit.split('|')[0],ed.dataset.mgEdit);return;}
+  if(e.target.closest('[data-mg-back]'))showList();
+});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-edit]');if(b)openManage(b.dataset.edit);});
 
 // ---------- range + refresh ----------
 function setRange(r){range=r;try{localStorage.setItem('homelab-dash-range',r);}catch(_){}
