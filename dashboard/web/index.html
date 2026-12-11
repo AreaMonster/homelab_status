@@ -897,6 +897,7 @@ const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg
 function renderAttn(){
   const S=state,rows=[];
   for(const l of (full.locations||[]))if(l.kind==='probe'&&l.last&&!l.ok&&(!loc||loc===l.name))rows.push({c:'c',name:l.name,sub:`Stopped reporting ${fmtDur(nowS()-l.last)} ago. Its items show "No data".`});
+  for(const pt of (full.pterodactyl||[]))if(pt.error)rows.push({c:'w',name:'Pterodactyl',sub:`${pt.error.replace(/^Pterodactyl panel: /,'')}. Game servers show by container ID until this works.`});
   for(const x of S.services){if(x.stale)continue;
     if(x.up===false)rows.push({c:'c',x,sub:`${x.err||'No response'} · down since ${fmtTime(x.since,nowS()-x.since>20*3600)}`});
     if(x.public?.up===false)rows.push({c:'c',x,sub:`${/^https?:/.test(x.public.url)?"Public URL":"Public address"} ${x.public.url.replace(/^https?:\/\//,'')}: ${x.public.err||'no response'}`});

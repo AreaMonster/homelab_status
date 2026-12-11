@@ -1959,6 +1959,11 @@ class Monitor:
                 rnd["ptero"] = self.ptero_client.read()
             except Exception as e:  # noqa: BLE001
                 rnd["ptero"] = {"error": f"Pterodactyl panel: {_short_err(e)}"}
+            err = rnd["ptero"].get("error") if isinstance(rnd["ptero"], dict) else None
+            if err != getattr(self, "_ptero_err", None):
+                self._ptero_err = err
+                n = len(rnd["ptero"].get("servers") or []) if not err else 0
+                log(f"[warning] {err}" if err else f"Pterodactyl panel: {n} game server{'s' if n != 1 else ''} found")
         return rnd
 
     @staticmethod
