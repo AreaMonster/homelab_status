@@ -586,11 +586,13 @@ class Alerter:
         hdr = {"Authorization": f"Bot {self.a['discord_bot_token']}", "User-Agent": DISCORD_UA}
         api = getattr(self, "discord_api", "https://discord.com/api/v10")
         if not getattr(self, "_dm_channel", None):
+            self._discord_step = "opening a DM with you"
             req = urllib.request.Request(f"{api}/users/@me/channels", method="POST",
-                                         data=json.dumps({"recipient_id": str(self.a["discord_user_id"])}).encode(),
+                                         data=json.dumps({"recipient_id": str(self.a["discord_user_id"]).strip()}).encode(),
                                          headers={"Content-Type": "application/json", **hdr})
             with urllib.request.urlopen(req, timeout=10) as r:
                 self._dm_channel = json.loads(r.read())["id"]
+        self._discord_step = "sending the message"
         self._post(f"{api}/channels/{self._dm_channel}/messages", self._discord_embed(level, title, body), hdr)
 
     def _webhook(self, level, title, body):
@@ -1340,13 +1342,24 @@ def main():
         try:
             mon.alerter._discord("ok", "✅ Homelab dashboard connected", "Alerts will arrive here as direct messages.")
         except urllib.error.HTTPError as e:
-            hint = {50007: "Discord won't let the bot DM you. Make sure you share a server with the bot and "
-                           "allow direct messages from that server's members (server > Privacy settings)."}
+            raw = e.read()
             try:
-                code = json.loads(e.read()).get("code")
-            except Exception:  # noqa: BLE001
-                code = None
-            raise SystemExit(f"The bot couldn't DM you (HTTP {e.code}). {hint.get(code, 'Check discord_user_id.')}")
+                j = json.loads(raw)
+                code, msg = j.get("code"), j.get("message", "")
+            except ValueError:
+                code, msg = None, raw[:300].decode("utf-8", "replace")
+            hint = {
+                50007: "Discord won't let the bot DM you. Add the bot to a server you're in, and in that server's "
+                       "Privacy Settings allow direct messages from server members.",
+                10013: "No Discord user has that ID. Copy it again: Developer Mode on, right-click your name, Copy User ID.",
+                50035: "discord_user_id isn't a valid ID. It should be a long number like 123456789012345678.",
+                50001: "The bot is missing access.",
+                40001: "Discord didn't accept the bot token for this request.",
+            }.get(code, "")
+            step = getattr(mon.alerter, "_discord_step", "")
+            raise SystemExit(f"The bot couldn't DM you while {step or 'talking to Discord'} (HTTP {e.code}).\n"
+                             f"Discord says: {msg or 'no reason given'}" + (f" (code {code})" if code else "") +
+                             (f"\n{hint}" if hint else ""))
         print("Sent you a test DM. Discord alerts are ready.")
         return
     if args.test_alert:
