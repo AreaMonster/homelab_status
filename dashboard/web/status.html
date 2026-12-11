@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:#241729;--line:#433148;--ink:#fff;--mute:#c4b4cf;--good:#0aac23;--warn:#fbb315;--crit:#dc3c3d;--dusk:#8f7aa8}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:clamp(24px,5vw,56px) max(4vw,16px)}
+h1{font:300 clamp(30px,5vw,44px)/1.1 "Inter Tight",Inter,sans-serif;margin:0}
+h2{font:500 15px Inter,sans-serif;color:var(--mute);margin:30px 0 8px}
+.banner{display:flex;align-items:center;gap:12px;margin-top:22px;padding:16px 18px;border-radius:14px;background:var(--panel);border:1px solid var(--line);font-weight:600;font-size:17px}
+.banner svg{width:22px;height:22px;flex:none}
+.banner.bad{border-color:var(--crit)}
+.banner.mid{border-color:var(--warn)}
+.list{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.row{padding:14px 16px;display:grid;gap:8px}
+.row+.row{border-top:1px solid var(--line)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.name{font-weight:500}
+.name small{color:var(--mute);font-weight:400;margin-left:8px;font-size:13px}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;white-space:nowrap}
+.st svg{width:15px;height:15px}
+.strip{display:flex;gap:2px;height:20px}
+.strip i{flex:1;border-radius:2px;background:#ffffff14}
+.strip i.g{background:var(--good)}.strip i.w{background:var(--warn)}.strip i.c{background:var(--crit)}
+.ax{display:flex;justify-content:space-between;color:var(--mute);font-size:12px}
+.empty{color:var(--mute)}
+footer{color:var(--mute);font-size:13px;margin-top:26px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">Status</h1>
+  <div class="banner" id="banner" role="status">Loading…</div>
+  <div id="groups"></div>
+  <footer id="foot"></footer>
+</div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ICON={
+  up:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--good)"/><path d="M4.6 8.3l2.2 2.2 4.6-4.8" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="var(--crit)"/><path d="M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  warn:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l7 12.5H1z" fill="var(--warn)"/><path d="M8 6v3.6" stroke="#0b0b0b" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="11.8" r=".95" fill="#0b0b0b"/></svg>',
+  unk:'<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--mute)" stroke-width="1.6"/></svg>'};
+const fmtUp=v=>v==null?'–':v>=99.995?'100%':v.toFixed(2)+'%';
+const fmtTime=ts=>new Date(ts*1000).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'});
+async function load(){
+  let d;try{const r=await fetch('api/public',{cache:'no-store'});if(!r.ok)throw 0;d=await r.json();}
+  catch(_){$('#banner').textContent='Status is unavailable right now. Retrying…';return;}
+  document.title=d.title;$('#title').textContent=d.title;
+  const items=d.items,down=items.filter(x=>x.up===false).length,unk=items.filter(x=>x.up==null).length;
+  const b=$('#banner');b.className='banner '+(down?'bad':unk?'mid':'');
+  b.innerHTML=!items.length?'Nothing is shared here yet.':down?`${ICON.down}${down} of ${items.length} ${items.length>1?'are':'is'} having problems`:unk?`${ICON.warn}Some status is unknown right now`:`${ICON.up}Everything is up`;
+  const groups={};for(const x of items)(groups[x.group||'Services']??=[]).push(x);
+  const order=[...d.groups.filter(g=>groups[g||'Services']).map(g=>g||'Services'),...Object.keys(groups)].filter((g,i,a)=>a.indexOf(g)===i);
+  const row=x=>{const st=x.up===true?`${ICON.up}Up`:x.up===false?`${ICON.down}Down`:`${ICON.unk}No data`;
+    const extra=x.players!=null?`<small>${x.players}${x.max!=null?' / '+x.max:''} players</small>`:x.uptime?`<small>${esc(fmtUp(x.uptime['30d']))} over 30 days</small>`:'';
+    const strip=x.hours?`<div class="strip" role="img" aria-label="Last 24 hours, one bar per hour">${x.hours.map(h=>`<i class="${h.up==null?'':h.up>=.999?'g':h.up>=.9?'w':'c'}" title="${esc(fmtTime(h.t))}: ${h.up==null?'no data':fmtUp(h.up*100)+' up'}"></i>`).join('')}</div><div class="ax"><span>24 hours ago</span><span>now</span></div>`:'';
+    return `<div class="row"><div class="top"><span class="name">${esc(x.name)}${extra}</span><span class="st">${st}</span></div>${strip}</div>`;};
+  $('#groups').innerHTML=order.map(g=>`<h2>${esc(g)}</h2><div class="list">${groups[g].map(row).join('')}</div>`).join('');
+  $('#foot').textContent=`Updated ${new Date(d.now*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}. Refreshes every minute.`;
+}
+load();setInterval(load,60000);
+}
+</script>
+</body>
+</html>

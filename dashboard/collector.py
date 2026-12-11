@@ -38,6 +38,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import datetime
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
@@ -103,7 +104,16 @@ def load_config(path):
         if not pr.get("server") or not pr.get("token") or not pr.get("name"):
             raise SystemExit("config: mode = \"probe\" needs a [probe] section with server, name and token")
 
+    g.setdefault("timezone", os.environ.get("TZ") or "UTC")
     a = cfg.setdefault("alerts", {})
+    a.setdefault("weekly_report", True)
+    a.setdefault("report_day", "monday")
+    a.setdefault("report_time", "09:00")
+    days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    if str(a["report_day"]).lower() not in days:
+        raise SystemExit("config: report_day must be a weekday name, like monday")
+    if not re.fullmatch(r"\d{1,2}:\d{2}", str(a["report_time"])):
+        raise SystemExit('config: report_time must look like "09:00"')
     a.setdefault("fail_threshold", 2)
     a.setdefault("disk_warn", 90)
     a.setdefault("temp_warn", 80)
@@ -167,7 +177,9 @@ def norm_service(s, host_ids):
         raise ValueError(f"service {s['name']} has an unknown check '{s['check']}' (use http, tcp or ping)")
     if s["check"] == "http" and not s.get("url"):
         raise ValueError(f"service {s['name']} is an http check without a url")
-    if s["check"] in ("tcp", "ping") and not s.get("address"):
+    if s["check"] == "minecraft":
+        s.setdefault("port", 25565)
+    if s["check"] in ("tcp", "ping", "minecraft") and not s.get("address"):
         raise ValueError(f"service {s['name']} needs an address")
     if s["check"] == "tcp" and not s.get("port"):
         raise ValueError(f"service {s['name']} is a tcp check without a port")
@@ -179,14 +191,14 @@ def norm_service(s, host_ids):
     s.setdefault("alert", True)
     s.setdefault("group", "")
     s["target"] = (s["url"] if s["check"] == "http" else
-                   f"{s['address']}:{s['port']}" if s["check"] == "tcp" else s["address"])
+                   f"{s['address']}:{s['port']}" if s["check"] in ("tcp", "minecraft") else s["address"])
     s.setdefault("link", s["url"] if s["check"] == "http" else "")
     if s.get("public_url"):
         s["public_url"] = _clean_url(s["public_url"], f"public_url of {s['name']}")
     return s
 
 
-CHECK_TYPES = ("http", "tcp", "ping")
+CHECK_TYPES = ("http", "tcp", "ping", "minecraft")
 
 
 # --------------------------------------------------------------------------
@@ -277,12 +289,14 @@ def clean_item(kind, raw, sites, site_hosts):
             if not re.fullmatch(r"\d{3}(-\d{3})?(\s*,\s*\d{3}(-\d{3})?)*", exp):
                 raise ValueError("OK status codes should look like 200-399,401.")
             out["expect"] = exp.replace(" ", "")
-    elif check in ("tcp", "ping"):
+    elif check in ("tcp", "ping", "minecraft"):
         addr = str(raw.get("address") or "").strip()
         if not valid_address(addr):
             raise ValueError("Enter an IP address or host name.")
         out["address"] = addr
-        if check == "tcp":
+        if check == "minecraft" and raw.get("port") in (None, ""):
+            raw = {**raw, "port": 25565}
+        if check in ("tcp", "minecraft"):
             port = _num(raw.get("port"))
             if port is None or port != int(port) or not 1 <= port <= 65535:
                 raise ValueError("Enter a port between 1 and 65535.")
@@ -415,11 +429,41 @@ def check_http(s):
         code, body = e.code, b""
     except Exception as e:  # noqa: BLE001 - any failure means down
         return False, None, _short_err(e)
+    info = {}
+    u = urllib.parse.urlsplit(s["url"])
+    if u.scheme == "https" and u.hostname:
+        days = cert_days(u.hostname, u.port or 443)
+        if days is not None:
+            info["cert_days"] = days
     if not _expect_ok(code, s["expect"]):
-        return False, ms, f"HTTP {code}"
+        return False, ms, f"HTTP {code}", info
     if s.get("keyword") and s["keyword"].encode() not in body:
-        return False, ms, f"'{s['keyword']}' not found on the page"
-    return True, ms, ""
+        return False, ms, f"'{s['keyword']}' not found on the page", info
+    return True, ms, "", info
+
+
+_cert_cache = {}
+
+
+def cert_days(host, port, timeout=5):
+    """Days until the certificate at host:port expires (negative: expired). None when it
+    can't be checked, e.g. a self-signed certificate on the LAN. Cached for 6 hours."""
+    key = (host, port)
+    hit = _cert_cache.get(key)
+    if hit and time.time() - hit[0] < 6 * 3600:
+        return hit[1]
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with ctx.wrap_socket(raw, server_hostname=host) as tls:
+                not_after = tls.getpeercert().get("notAfter")
+        days = round((ssl.cert_time_to_seconds(not_after) - time.time()) / 86400, 1) if not_after else None
+    except ssl.SSLCertVerificationError as e:
+        days = -1.0 if "expired" in str(e).lower() else None
+    except (OSError, ValueError):
+        return hit[1] if hit else None   # a network blip: keep what we knew, try again next round
+    _cert_cache[key] = (time.time(), days)
+    return days
 
 
 def check_tcp(s):
@@ -454,7 +498,80 @@ def check_ping(s):
     return ping(s["address"], s["timeout"])
 
 
-CHECKS = {"http": check_http, "tcp": check_tcp, "ping": check_ping}
+def _mc_varint(n):
+    n &= 0xFFFFFFFF
+    out = b""
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _mc_read_varint(read):
+    n = shift = 0
+    for _ in range(5):
+        b = read(1)[0]
+        n |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return n
+        shift += 7
+    raise ValueError("bad varint")
+
+
+def _mc_text(d):
+    """A server description (plain string or chat component) as plain text."""
+    if isinstance(d, str):
+        txt = d
+    elif isinstance(d, dict):
+        txt = str(d.get("text", "")) + "".join(_mc_text(x) for x in d.get("extra") or [])
+    elif isinstance(d, list):
+        txt = "".join(_mc_text(x) for x in d)
+    else:
+        txt = ""
+    return re.sub(r"\u00a7.", "", txt)
+
+
+def check_minecraft(s):
+    """Minecraft Java server list ping. Works for Paper, Velocity, BungeeCord and the like."""
+    host, port = s["address"], int(s.get("port") or 25565)
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((host, port), timeout=s["timeout"]) as sk:
+            sk.settimeout(s["timeout"])
+            hb = host.encode()
+            data = _mc_varint(0) + _mc_varint(767) + _mc_varint(len(hb)) + hb + port.to_bytes(2, "big") + _mc_varint(1)
+            sk.sendall(_mc_varint(len(data)) + data + _mc_varint(1) + _mc_varint(0))
+            buf = bytearray()
+
+            def read(n):
+                while len(buf) < n:
+                    chunk = sk.recv(65536)
+                    if not chunk:
+                        raise ConnectionError("closed the connection")
+                    buf.extend(chunk)
+                out = bytes(buf[:n])
+                del buf[:n]
+                return out
+            _mc_read_varint(read)                  # packet length
+            if _mc_read_varint(read) != 0:
+                raise ValueError("not a Minecraft status reply")
+            ln = _mc_read_varint(read)
+            if ln > 1 << 20:
+                raise ValueError("status reply too large")
+            st = json.loads(read(ln))
+            ms = (time.perf_counter() - t0) * 1000
+    except Exception as e:  # noqa: BLE001
+        return False, None, _short_err(e)
+    pl = st.get("players") or {}
+    info = {"players": _num(pl.get("online")), "max": _num(pl.get("max")),
+            "version": str((st.get("version") or {}).get("name") or "")[:40],
+            "motd": re.sub(r"\s+", " ", _mc_text(st.get("description"))).strip()[:120]}
+    return True, ms, "", info
+
+
+CHECKS = {"http": check_http, "tcp": check_tcp, "ping": check_ping, "minecraft": check_minecraft}
 
 
 # --------------------------------------------------------------------------
@@ -872,7 +989,7 @@ def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=
 
 SCAN_PORTS = [22, 53, 80, 81, 443, 445, 2022, 2283, 3000, 3001, 3306, 5000, 5001, 5055, 5432, 6767, 7878,
               8000, 8006, 8007, 8080, 8081, 8096, 8123, 8384, 8443, 8686, 8920, 8989, 9000, 9090, 9100,
-              9101, 9443, 9696, 25565, 32400]
+              9101, 9443, 9696, 25565, 25577, 32400]
 LIVE_PORTS = [22, 80, 443, 445, 8006, 9101]
 PORT_NAMES = {22: "SSH", 53: "DNS", 81: "Nginx Proxy Manager", 445: "SMB shares", 2022: "Pterodactyl SFTP",
               2283: "Immich", 3000: "Grafana", 3001: "Uptime Kuma", 3306: "MySQL", 5000: "Synology DSM",
@@ -880,7 +997,8 @@ PORT_NAMES = {22: "SSH", 53: "DNS", 81: "Nginx Proxy Manager", 445: "SMB shares"
               8006: "Proxmox", 8007: "Proxmox Backup Server", 8096: "Jellyfin", 8123: "Home Assistant",
               8384: "Syncthing", 8686: "Lidarr", 8920: "Jellyfin", 8989: "Sonarr", 9000: "Portainer",
               9090: "Cockpit", 9443: "Portainer", 9696: "Prowlarr", 25565: "Minecraft", 32400: "Plex"}
-NOT_WEB = {22, 53, 445, 2022, 3306, 5432, 25565}
+NOT_WEB = {22, 53, 445, 2022, 3306, 5432, 25565, 25577}
+GAME_PORTS = {25565, 25577}
 TLS_FIRST = {443, 5001, 8006, 8007, 8443, 8920, 9443}
 TITLE_NAMES = ["Proxmox Backup Server", "Proxmox", "Jellyfin", "Pterodactyl", "Portainer", "Home Assistant",
                "Grafana", "TrueNAS", "Pi-hole", "AdGuard Home", "Nextcloud", "Plex", "Immich", "Vaultwarden",
@@ -1032,6 +1150,14 @@ def discover(nets, progress=None):
             for p in ports:
                 if p in (9100, 9101):
                     continue
+                if p in GAME_PORTS:
+                    r = check_minecraft({"address": ip, "port": p, "timeout": 3})
+                    if r[0]:
+                        ver = r[3].get("version", "")
+                        name = "Velocity" if "velocity" in ver.lower() else "Minecraft"
+                        dev["services"].append({"port": p, "check": "minecraft", "title": ver,
+                                                "name": f"{name} ({ver})" if ver and name == "Minecraft" else name})
+                        continue
                 web = None if p in NOT_WEB else _web_info(ip, p)
                 if web:
                     dev["services"].append({"port": p, "check": "http", "url": web["url"], "title": web["title"],
@@ -1097,13 +1223,14 @@ class Monitor:
         self._scan_seen = None
         self.nets = local_networks()
         self._layout_file = os.path.join(cfg["general"]["data_dir"], "layout.json")
-        self.layout = {"groups": [], "services": [], "hosts": [], "mute": {}}
+        self.layout = {"groups": [], "services": [], "hosts": [], "mute": {}, "public": []}
         try:
             with open(self._layout_file) as f:
                 lay = json.load(f)
             for k in ("groups", "services", "hosts"):
                 self.layout[k] = [str(x) for x in lay.get(k) or []][:2000]
             self.layout["mute"] = {str(k): int(v) for k, v in (lay.get("mute") or {}).items() if _num(v)}
+            self.layout["public"] = [str(x) for x in lay.get("public") or []][:2000]
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         self.alerter.muted = self.is_muted
@@ -1312,6 +1439,17 @@ class Monitor:
                         self.layout[k] = [str(x)[:200] for x in v[:2000]]
                 self._save_layout()
             return {"ok": True}
+        if op == "share":
+            ident = str(req.get("id") or "")
+            with self.lock:
+                if not any(ident in self.items[k] for k in ("services", "hosts")):
+                    raise ValueError("That item isn't there any more. Reload the page.")
+                pub = [x for x in self.layout["public"] if x != ident]
+                if req.get("on"):
+                    pub.append(ident)
+                self.layout["public"] = pub
+                self._save_layout()
+            return {"ok": True}
         if op == "mute":
             ident, hours = str(req.get("id") or ""), _num(req.get("hours"))
             with self.lock:
@@ -1391,6 +1529,113 @@ class Monitor:
             log("could not save managed.json:", e)
         self.apply_managed()
         log(f"picked up {len(self.managed['hosts'])} hosts and {len(self.managed['services'])} services from the page")
+
+    # ---- weekly summary ----
+    def _tz(self):
+        try:
+            from zoneinfo import ZoneInfo
+            return ZoneInfo(self.cfg["general"]["timezone"])
+        except Exception:  # noqa: BLE001 - unknown zone or no tz database: use UTC
+            return datetime.timezone.utc
+
+    def _report_slot(self, now):
+        """The most recent scheduled report time at or before now (unix seconds)."""
+        a = self.cfg["alerts"]
+        tz = self._tz()
+        local = datetime.datetime.fromtimestamp(now, tz)
+        day = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].index(a["report_day"].lower())
+        hh, mm = (int(x) for x in a["report_time"].split(":"))
+        slot = local.replace(hour=hh, minute=mm, second=0, microsecond=0) - datetime.timedelta(days=(local.weekday() - day) % 7)
+        if slot > local:
+            slot -= datetime.timedelta(days=7)
+        return int(slot.timestamp())
+
+    def check_report(self):
+        a = self.cfg["alerts"]
+        if not a.get("weekly_report") or not self.alerter.channels() or self.alerter.quiet:
+            return
+        path = os.path.join(self.cfg["general"]["data_dir"], "report.json")
+        try:
+            with open(path) as f:
+                last = int(json.load(f).get("last", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            last = None
+        now = int(time.time())
+        slot = self._report_slot(now)
+        if last is None or slot > last:
+            if last is not None and now - slot < 86400:   # don't send a stale one after a long outage
+                title, body = self.build_report()
+                self.alerter._send_all("info", title, body)
+                log("sent the weekly report")
+            with open(path, "w") as f:
+                json.dump({"last": slot}, f)
+
+    def build_report(self, days=7):
+        now = int(time.time())
+        since = now - days * 86400
+        lines = []
+        # services: anything under 100 %
+        svc = []
+        for sid, m in self.items["services"].items():
+            r = self.store.q("SELECT AVG(up), COUNT(*) FROM checks WHERE sid=? AND ts>=?", (sid, since))
+            if not r or not r[0][1]:
+                continue
+            svc.append((r[0][0] * 100, m["name"], r[0][1]))
+        bad = sorted(x for x in svc if x[0] < 99.995)
+        if svc:
+            avg = sum(x[0] for x in svc) / len(svc)
+            lines.append(f"**Services:** {len(svc) - len(bad)} of {len(svc)} were up the whole week. Average uptime {avg:.2f}%.")
+            iv = self.cfg["general"]["interval"]
+            for pct, name, n in bad[:8]:
+                down = (100 - pct) / 100 * n * iv
+                lines.append(f"• {name}: {pct:.2f}% (about {human_dur(down)} down)")
+            if len(bad) > 8:
+                lines.append(f"• …and {len(bad) - 8} more")
+        # incidents
+        inc = self.store.q("SELECT title FROM events WHERE ts>=? AND level='critical' ORDER BY ts DESC", (since,))
+        latest = re.sub(r"^\S+\s", "", inc[0][0]) if inc else ""
+        lines.append(f"**Incidents:** {len(inc) or 'none'}" + (f". Latest: {latest}" if inc else "."))
+        # disks: growth and a forecast
+        disk_lines = []
+        for hid, m in self.items["hosts"].items():
+            q = "SELECT AVG(disk) FROM metrics WHERE hid=? AND ts>=? AND ts<? AND disk IS NOT NULL"
+            cur = self.store.q(q, (hid, now - 3 * 3600, now + 1))[0][0]
+            old = self.store.q(q, (hid, since, since + 6 * 3600))[0][0]
+            if cur is None:
+                continue
+            warn = m.get("disk_warn") or 90
+            msg = f"• {m['name']}: fullest disk {cur:.0f}%"
+            if old is not None and cur - old >= 0.5:
+                rate = (cur - old) / days
+                msg += f" (+{cur - old:.1f} points this week"
+                if cur < warn:
+                    msg += f", {warn:.0f}% in about {human_dur((warn - cur) / rate * 86400)}"
+                msg += ")"
+                disk_lines.append((0, msg))
+            elif cur >= warn - 5:
+                disk_lines.append((1, msg))
+        if disk_lines:
+            lines.append("**Disks:**")
+            lines += [m for _, m in sorted(disk_lines)][:8]
+        else:
+            lines.append("**Disks:** no growth worth mentioning.")
+        # certificates
+        certs = []
+        for sid, st in self.svc.items():
+            d = (st.get("info") or {}).get("cert_days")
+            m = self.items["services"].get(sid)
+            if d is not None and d < 30 and m:
+                certs.append(f"• {m['name']}: {'expired' if d < 0 else f'{d:.0f} days left'}")
+        if certs:
+            lines.append("**Certificates:**")
+            lines += certs[:6]
+        # places
+        for name, p in self.probes.items():
+            if self.probe_stale(name):
+                lines.append(f"**{p['label']}** isn't reporting right now.")
+        start = datetime.datetime.fromtimestamp(since, self._tz()).strftime("%d %b")
+        end = datetime.datetime.fromtimestamp(now, self._tz()).strftime("%d %b")
+        return f"📊 Weekly homelab report, {start} – {end}", "\n".join(lines)[:3900]
 
     # ---- network discovery ----
     def _run_scan(self, req, report):
@@ -1504,12 +1749,13 @@ class Monitor:
         rows = []
         for i, res in rnd.get("services", {}).items():
             meta = self.items["services"].get(prefix + i)
-            if not meta or not isinstance(res, list) or len(res) != 3:
+            if not meta or not isinstance(res, list) or len(res) not in (3, 4):
                 continue
             up, ms, err = bool(res[0]), _num(res[1]), str(res[2] or "")[:200]
+            info = _clean_info(res[3]) if len(res) == 4 else {}
             rows.append((ts, meta["id"], int(up), ms))
             if live:
-                self._service_state(meta, ts, up, ms, err)
+                self._service_state(meta, ts, up, ms, err, info)
         self.store.write("INSERT INTO checks VALUES (?,?,?,?)", rows)
 
         rows = []
@@ -1556,6 +1802,10 @@ class Monitor:
             self.last_tick = int(time.time())
             if not self.alerter.quiet:
                 self._save_alert_state()
+                try:
+                    self.check_report()
+                except Exception as e:  # noqa: BLE001
+                    log("weekly report failed:", repr(e))
         if self.last_tick - self._last_prune > 3600:
             self.store.prune(int(self.cfg["general"]["retention_days"]))
             self._last_prune = self.last_tick
@@ -1703,7 +1953,7 @@ class Monitor:
         return not p or not p["last"] or time.time() - p["last"] > max(3 * (p["interval"] or 60), 180)
 
     # ---- state + alerts ----
-    def _service_state(self, s, now, up, ms, err):
+    def _service_state(self, s, now, up, ms, err, info=None):
         thr = self.thr
         st = self.svc.get(s["id"])
         if st is None:
@@ -1717,10 +1967,19 @@ class Monitor:
         if up != st["up"] and (up or st["fails"] >= thr):
             st["up"] = up
             st["since"] = now if up else st.get("down_at", now)
-        st.update(ms=ms, err=err, checked=now)
+        st.update(ms=ms, err=err, checked=now, info=info or st.get("info") if up else (info or {}))
         if not s["alert"]:
             return
         name = self._label(s)
+        days = (info or {}).get("cert_days")
+        if days is not None:
+            host = urllib.parse.urlsplit(s.get("target") or "").hostname or s.get("target")
+            self._flag(("cert", s["id"]), days < 14 if not self.flags.get(("cert", s["id"])) else days < 20,
+                       ("critical" if days < 0 else "warning",
+                        f"{'🔴' if days < 0 else '🟠'} {name}: certificate " + ("has expired" if days < 0 else f"expires in {days:.0f} days"),
+                        f"The certificate for {host} " + ("is no longer valid." if days < 0 else
+                                                          f"runs out on {time.strftime('%d %b %Y', time.localtime(time.time() + days * 86400))}.")),
+                       (f"✅ {name}: certificate renewed", f"Valid for {days:.0f} more days."), s["id"])
         if not up and st["fails"] >= thr and not st["alerted"]:
             st["alerted"] = True
             self.alerter.send("critical", s["id"], f"🔴 {name} is down", f"{err or 'No response'}. Checked {s['target']}.")
@@ -1855,7 +2114,7 @@ class Monitor:
                      for t in range(hour0, hour0 + 24 * 3600, 3600)]
             h = hosts.get(s.get("host") or "")
             if s["id"].startswith("public:"):
-                pub[s.get("parent")] = {"id": s["id"], "url": s.get("target") or "", "up": st.get("up"),
+                pub[s.get("parent")] = {"id": s["id"], "url": s.get("target") or "", "up": st.get("up"), "info": st.get("info") or {},
                                         "ms": round(st["ms"], 1) if st.get("ms") is not None else None,
                                         "err": st.get("err", ""), "since": st.get("since"), "uptime": up}
                 continue
@@ -1865,7 +2124,8 @@ class Monitor:
                 "host_name": h["name"] if h else None, "location": s["location"], "stale": stale,
                 "up": st.get("up"), "ms": round(st["ms"], 1) if st.get("ms") is not None else None,
                 "err": st.get("err", ""), "since": st.get("since"), "checked": st.get("checked"),
-                "uptime": up, "hours": hours, "ui": bool(s.get("ui")), "muted_until": self._mute_until(s["id"]),
+                "info": st.get("info") or {}, "uptime": up, "hours": hours, "ui": bool(s.get("ui")), "muted_until": self._mute_until(s["id"]),
+                "shared": s["id"] in self.layout["public"],
             })
         for x in out_s:
             x["public"] = pub.get(x["id"])
@@ -1881,6 +2141,7 @@ class Monitor:
                 "watts": st.get("watts"), "ping": st.get("ping"), "checked": st.get("checked"),
                 "disk_warn": h["disk_warn"], "temp_warn": h["temp_warn"], "drive_temp_warn": h.get("drive_temp_warn", 55),
                 "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")), "muted_until": self._mute_until(h["id"]),
+                "shared": h["id"] in self.layout["public"],
             })
         out_u = []
         for u in self.items["ups"].values():
@@ -1901,6 +2162,33 @@ class Monitor:
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
                 "can_edit": self.can_edit,
                 "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
+
+    def public_state(self):
+        """The read-only status page: only what you chose to share, and nothing that
+        gives away addresses or error details."""
+        st = self.state()
+        pub = set(self.layout["public"])
+        order = {i: n for n, i in enumerate(self.layout["services"] + self.layout["hosts"])}
+        items = []
+        for s in st["services"]:
+            if s["id"] in pub:
+                up = None if s["stale"] else s["up"]
+                if up and s.get("public") and s["public"]["up"] is False:
+                    up = False
+                info = s.get("info") or {}
+                items.append({"key": s["id"], "kind": "service", "name": s["name"], "group": s["group"], "up": up,
+                              "uptime": s["uptime"], "hours": [{"t": h["t"], "up": h["up"]} for h in s["hours"]],
+                              "since": s["since"] if up is not None else None,
+                              "players": info.get("players"), "max": info.get("max")})
+        for h in st["hosts"]:
+            if h["id"] in pub and h["kind"] != "none":
+                items.append({"key": h["id"], "kind": "host", "name": h["name"], "group": "Servers",
+                              "up": None if h["stale"] else h["online"], "since": h["since"]})
+        items.sort(key=lambda x: order.get(x["key"], 1e9))
+        for x in items:
+            del x["key"]
+        return {"title": self.cfg["general"].get("status_title") or st["title"] + " status", "now": st["now"],
+                "interval": st["interval"], "groups": list(self.layout["groups"]), "items": items}
 
     def _mute_until(self, ident):
         v = self.layout["mute"].get(ident, 0)
@@ -1927,6 +2215,20 @@ class Monitor:
         for i, c in enumerate(cols, 1):
             out[c] = [None if r[i] is None else round(r[i], 3 if c in ("up", "online", "onbatt") else 1) for r in rows]
         return out
+
+
+def _clean_info(d):
+    """Extra facts a check reports (players, certificate), checked like everything from a probe."""
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    for k in ("players", "max", "cert_days"):
+        if _num(d.get(k)) is not None:
+            out[k] = _num(d[k])
+    for k, n in (("version", 40), ("motd", 120)):
+        if isinstance(d.get(k), str):
+            out[k] = d[k][:n]
+    return out
 
 
 def _num(v):
@@ -1982,6 +2284,17 @@ def make_handler(mon, cfg):
             u = urllib.parse.urlparse(self.path)
             if u.path == "/healthz":   # open, so uptime checks work; says nothing about the lab
                 return self._send(200, b"ok", "text/plain")
+            # The public status page: open to anyone, shows only what you shared.
+            if u.path in ("/status", "/status/"):
+                with open(os.path.join(web_dir, "status.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/api/public":
+                with lock:
+                    if time.time() - cache.get("pt", 0) > 15:
+                        cache["pbody"] = json.dumps(mon.public_state()).encode()
+                        cache["pt"] = time.time()
+                    body = cache["pbody"]
+                return self._send(200, body)
             if not self._authed():
                 return
             if u.path in ("/", "/index.html"):
@@ -2067,7 +2380,7 @@ def make_handler(mon, cfg):
                 return self._send(400, json.dumps({"error": str(e)}).encode())
             except OSError as e:
                 return self._send(500, json.dumps({"error": f"Couldn't save: {e}"}).encode())
-            cache["t"] = 0
+            cache["t"] = cache["pt"] = 0
             self._send(200, json.dumps(res).encode())
 
         def log_message(self, *a):
@@ -2083,6 +2396,7 @@ def main():
     ap.add_argument("--test-alert", action="store_true", help="send a test notification to every alert channel and exit")
     ap.add_argument("--discord-setup", action="store_true", help="log the Discord bot in once and DM you a test message")
     ap.add_argument("--test-push", action="store_true", help="probe mode: run one round and send it to the server")
+    ap.add_argument("--send-report", action="store_true", help="send the weekly summary now (and print it)")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -2123,6 +2437,14 @@ def main():
                              f"Discord says: {msg or 'no reason given'}" + (f" (code {code})" if code else "") +
                              (f"\n{hint}" if hint else ""))
         print("Sent you a test DM. Discord alerts are ready.")
+        return
+    if args.send_report:
+        mon.tick()
+        title, body = mon.build_report()
+        print(title + "\n\n" + body)
+        if mon.alerter.channels():
+            mon.alerter._send_all("info", title, body)
+            print("\nSent to:", ", ".join(mon.alerter.channels()))
         return
     if args.test_alert:
         chans = mon.alerter.channels()

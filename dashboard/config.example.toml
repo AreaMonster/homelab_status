@@ -11,6 +11,8 @@
 [general]
 # mode = "probe"
 title = "Homelab"            # shown as "<title> status"
+# status_title = "Cedlabs status"   # title of the public page at /status
+# timezone = "Europe/Zurich"  # for the weekly report; defaults to the TZ environment variable
 listen = "0.0.0.0:8088"      # address:port for the dashboard
 interval = 60                # seconds between check rounds (10 minimum)
 retention_days = 35          # how much history to keep
@@ -29,6 +31,9 @@ fail_threshold = 2           # failed checks in a row before "down" (ignores one
 disk_warn = 90               # % full that triggers a disk alert (per host override below)
 temp_warn = 80               # °C that triggers a CPU temperature alert
 drive_temp_warn = 55         # °C that triggers a drive temperature alert (bare metal and Proxmox agents)
+# weekly_report = true        # a summary on your alert channels once a week
+# report_day = "monday"
+# report_time = "09:00"
 # dashboard_url = "http://10.0.10.30:8088"   # tapping a notification opens this
 
 # Pick one or more ways to be told. All are optional.

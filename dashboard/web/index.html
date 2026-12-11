@@ -176,6 +176,8 @@ button[aria-pressed=true].tog{background:var(--rose);border-color:var(--rose);co
 .grpbtn small.bad{color:var(--rose)}
 .arr{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .arr button{min-width:40px}
+.share{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:var(--mute);cursor:pointer;min-height:36px}
+.share input{width:18px;height:18px;margin:0;accent-color:var(--rose)}
 .arr select{font:14px Inter,system-ui,sans-serif;min-height:36px;padding:0 8px;border-radius:10px;border:1px solid var(--line);background:#150b19;color:var(--ink)}
 .customizing [data-id][draggable=true]{cursor:grab;outline:1px dashed var(--dusk);outline-offset:2px}
 .customizing [data-id].dragging{opacity:.45}
@@ -450,7 +452,7 @@ const groupNames=items=>{const names=[...new Set(items.map(s=>s.group||''))],L=f
 const matchQ=x=>!q||[x.name,x.group,x.target,x.host_name,x.location,x.kind,x.data?.hostname,x.public?.url].filter(Boolean).join(' ').toLowerCase().includes(q);
 const muteSel=x=>{const opts=[[0,'Alerts on'],[1,'Pause 1 hour'],[8,'Pause 8 hours'],[24,'Pause 1 day'],[168,'Pause 1 week']];
   return `<select data-mute="${esc(x.id)}" aria-label="Alerts for ${esc(x.name)}">${x.muted_until?`<option value="" selected>Paused until ${esc(fmtTime(x.muted_until,true))}</option>`:''}${opts.map(([h,l])=>`<option value="${h}"${!x.muted_until&&!h?' selected':''}>${l}</option>`).join('')}</select>`;};
-const arrHTML=x=>`<div class="arr"><button class="sm" data-move="-1" aria-label="Move ${esc(x.name)} earlier">←</button><button class="sm" data-move="1" aria-label="Move ${esc(x.name)} later">→</button>${muteSel(x)}</div>`;
+const arrHTML=x=>`<div class="arr"><button class="sm" data-move="-1" aria-label="Move ${esc(x.name)} earlier">←</button><button class="sm" data-move="1" aria-label="Move ${esc(x.name)} later">→</button>${muteSel(x)}<label class="share"><input type="checkbox" data-share="${esc(x.id)}"${x.shared?' checked':''}>Public page</label></div>`;
 
 const rangeName=()=>({'24h':'24 hours','7d':'7 days','30d':'30 days'})[range];
 
@@ -460,13 +462,16 @@ function renderServices(){
   const names=groupNames(shown);
   const tile=s=>{
     const st=s.stale?pill('unk','No data'):s.up===false?pill('down','Down'):s.public?.up===false?pill('down','Public down'):s.up===true?pill('up','Up'):pill('unk','Waiting');
+    const I=s.info||{},cd=[I.cert_days,s.public?.info?.cert_days].filter(v=>v!=null).sort((a,b)=>a-b)[0];
+    const infoRow=(I.players!=null?`<div class="pub" title="${esc(I.motd||'')}">${ICON.up.replace('var(--good)','var(--dusk)')}<span><b>${I.players}${I.max!=null?' / '+I.max:''}</b> players${I.version?' · '+esc(I.version):''}${I.motd?' · '+esc(I.motd):''}</span></div>`:'')+
+      (cd!=null&&cd<30?`<div class="paused" style="${cd<0?'color:var(--rose)':''}">${ICON.warn}${cd<0?'Certificate expired':`Certificate expires in ${Math.max(0,Math.floor(cd))} day${Math.floor(cd)===1?'':'s'}`}</div>`:'');
     const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
     const nm=safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.name)}</a>`:esc(s.name);
     const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
     return `<article class="tile ${isDown(s)?'down':''}" data-id="${esc(s.id)}"${custom?' draggable="true"':''}>
       <div class="hd"><div><h3>${nm}</h3><div class="where" title="${esc(where)}">${locTag(s)}${esc(where)}</div></div>${st}</div>
       <div class="nums"><span><b>${esc(fmtMs(s.ms).replace(' ms',''))}</b>ms</span><span><b>${esc(fmtUp(s.uptime[range]))}</b>up, ${esc(rangeName())}</span></div>
-      ${pubRow}${pausedHTML(s)}
+      ${pubRow}${infoRow}${pausedHTML(s)}
       ${stripHTML(s.hours.map(h=>({...h,b:3600})))}
       <div class="stripax"><span>24 h ago</span><span>now</span></div>
       ${custom?arrHTML(s):`<div class="ft">${s.stale?`<span class="empty" style="font-size:13px">${esc(staleTxt(s))}</span>`:s.up===false?`<span class="err">${esc(s.err||'No response')} · since ${esc(fmtTime(s.since))}</span>`:`<span class="empty" style="font-size:13px">${s.since?(s.up?'Up':'Down')+' for '+esc(fmtDur(nowS()-s.since)):''}</span>`}
@@ -475,7 +480,7 @@ function renderServices(){
     return `<div class="grph"><h3 style="margin:0"><button class="grpbtn" data-grp="${esc(g)}" aria-expanded="${open}">${CHEV}${esc(g||'Other')} <small class="${dn?'bad':''}">${n}${dn?` · ${dn} down`:''}</small></button></h3>${custom&&names.length>1?`<span class="arr"><button class="sm" data-gmove="-1" data-g="${esc(g)}" aria-label="Move group ${esc(g||'Other')} up">↑</button><button class="sm" data-gmove="1" data-g="${esc(g)}" aria-label="Move group ${esc(g||'Other')} down">↓</button></span>`:''}</div>`;};
   $('#services').innerHTML=!S.services.length?'':!shown.length?'<p class="empty">No services match your search.</p>':names.map(g=>(names.length>1||g?head(g):'')+`<div class="tiles" data-cont="services"${!q&&collapsed.has(g)&&(names.length>1||g)?' hidden':''}>${groups[g].map(tile).join('')}</div>`).join('');
   if(!S.services.length)$('#services').innerHTML=`<p class="empty">No services yet. ${full.can_edit&&!demo?'Use "Add or edit checks" above to add one.':'Add [[services]] to config.toml, or import them from the planner.'}</p>`;
-  $('#svcNote').textContent=custom?'Drag tiles, or use the arrows, to reorder. Groups move with ↑ ↓.':'Click a name to open the service. Each bar segment is one hour.';
+  $('#svcNote').innerHTML=custom?'Drag tiles, or use the arrows, to reorder. Groups move with ↑ ↓. Ticked items show on your <a href="status" target="_blank" rel="noopener">public status page</a>.':'Click a name to open the service. Each bar segment is one hour.';
 }
 
 function meter(label,pct,warn,valTxt){const k=sev(pct,warn);return `<div class="mt"><span>${esc(label)}</span><span class="track" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct??0}"><i class="${k}" style="width:${Math.min(100,pct||0)}%"></i></span><span class="v">${k==='c'?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}${esc(valTxt)}</span></div>`;}
@@ -597,7 +602,8 @@ function renderAttn(){
   for(const l of (full.locations||[]))if(l.kind==='probe'&&l.last&&!l.ok&&(!loc||loc===l.name))rows.push({c:'c',name:l.name,sub:`Stopped reporting ${fmtDur(nowS()-l.last)} ago. Its items show "No data".`});
   for(const x of S.services){if(x.stale)continue;
     if(x.up===false)rows.push({c:'c',x,sub:`${x.err||'No response'} · down since ${fmtTime(x.since,nowS()-x.since>20*3600)}`});
-    if(x.public?.up===false)rows.push({c:'c',x,sub:`Public URL ${x.public.url.replace(/^https?:\/\//,'')}: ${x.public.err||'no response'}`});}
+    if(x.public?.up===false)rows.push({c:'c',x,sub:`Public URL ${x.public.url.replace(/^https?:\/\//,'')}: ${x.public.err||'no response'}`});
+    for(const c of [x.info?.cert_days,x.public?.info?.cert_days])if(c!=null&&c<14)rows.push({c:c<0?'c':'w',x,sub:c<0?'Certificate has expired':`Certificate expires in ${Math.max(0,Math.floor(c))} days`});}
   for(const h of S.hosts){if(h.stale)continue;const d=h.data||{};
     if(h.online===false&&h.kind!=='none'){rows.push({c:'c',x:h,sub:`Offline: ${h.err||'no answer'}`});continue;}
     for(const k of (d.disks||[]).filter(k=>!k.alloc&&k.pct>=h.disk_warn))rows.push({c:'w',x:h,sub:`${k.mount} is ${Math.round(k.pct)}% full`});
@@ -655,6 +661,9 @@ document.addEventListener('click',e=>{
     [names[i],names[j]]=[names[j],names[i]];full.layout={...(full.layout||{}),groups:names};saveLayout({groups:names});render();
     document.querySelector(`[data-gmove="${gm.dataset.gmove}"][data-g="${CSS.escape(gm.dataset.g)}"]`)?.focus();}
 });
+document.addEventListener('change',async e=>{const cb=e.target.closest('[data-share]');if(!cb)return;
+  try{await mgPost({op:'share',id:cb.dataset.share,on:cb.checked});}catch(err){$('#headline').textContent='Could not change the public page: '+err.message;}
+  await refresh();document.querySelector(`[data-share="${CSS.escape(cb.dataset.share)}"]`)?.focus();});
 document.addEventListener('change',async e=>{const sel=e.target.closest('[data-mute]');if(!sel||sel.value==='')return;
   try{await mgPost({op:'mute',id:sel.dataset.mute,hours:+sel.value});}catch(err){$('#headline').textContent='Could not change alerts: '+err.message;}
   await refresh();document.querySelector(`[data-mute="${CSS.escape(sel.dataset.mute)}"]`)?.focus();});
@@ -707,10 +716,10 @@ function showForm(kind,key){
   if(kind==='services'){
     fields=`<label>Name<input name="name" maxlength="60" value="${esc(v.name)}" placeholder="Jellyfin" autocomplete="off"></label>
     ${site}
-    <label>How to check it<select name="check">${opt('http','Load a web page (HTTP)',v.check)}${opt('tcp','Connect to a port (TCP)',v.check)}${opt('ping','Ping it',v.check)}</select></label>
+    <label>How to check it<select name="check">${opt('http','Load a web page (HTTP)',v.check)}${opt('tcp','Connect to a port (TCP)',v.check)}${opt('ping','Ping it',v.check)}${opt('minecraft','Minecraft server (Java, Velocity, Paper…)',v.check)}</select></label>
     <label data-for="http">URL<input name="url" value="${esc(v.url)}" placeholder="http://192.168.1.20:8096" inputmode="url" autocomplete="off">
       <span class="hint">Any answer from 200 to 399, or 401/403 (a login page), counts as up.</span></label>
-    <div class="two" data-for="tcp"><label>Address<input name="address" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label><label>Port<input name="port" value="${esc(v.port)}" inputmode="numeric" placeholder="22"></label></div>
+    <div class="two" data-for="tcp minecraft"><label>Address<input name="address" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label><label>Port<input name="port" value="${esc(v.port)}" inputmode="numeric" placeholder="22"></label></div>
     <label data-for="ping">Address<input name="address_ping" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label>
     <label>Public URL<input name="public_url" value="${esc(v.public_url)}" placeholder="https://jellyfin.example.com" inputmode="url" autocomplete="off">
       <span class="hint">Optional. Also checked from ${esc(mg.sites[0].label)}, over the internet, and shown on the same tile. Works with Cloudflare tunnels: when the tunnel is down, this shows as down.</span></label>
@@ -751,6 +760,7 @@ function showForm(kind,key){
     f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';};
   const sync=()=>{const t=kind==='services'?f.check.value:f.type.value;
     for(const el of f.querySelectorAll('[data-for]'))el.hidden=!el.dataset.for.split(' ').includes(t);
+    if(kind==='services')f.port.placeholder=t==='minecraft'?'25565':'22';
     if(kind==='hosts')f.address.placeholder=t==='ping'?'192.168.1.1':'192.168.1.50';};
   f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='check'||e.target.name==='type')sync();});
   fillHosts();sync();f.name.focus();
@@ -785,7 +795,7 @@ function addedSets(site){
   const hosts=new Map((mg.site_hosts[site]||[]).filter(h=>h.addr).map(h=>[h.addr,h.id]));
   const svc=new Set();
   for(const x of full.services){if(x.location!==label&&!(mg.sites.length===1))continue;
-    if(x.check==='http')svc.add(hostKey(x.target));else if(x.check==='tcp')svc.add(x.target);}
+    if(x.check==='http')svc.add(hostKey(x.target));else if(x.check==='tcp'||x.check==='minecraft')svc.add(x.target);}
   for(const r of mg.services){if((r.site||'')!==site)continue;if(r.url)svc.add(hostKey(r.url));if(r.port)svc.add(r.address+':'+r.port);}
   return {hosts,svc};
 }
@@ -802,7 +812,7 @@ function showScan(site,msg){
     return `<li><div style="min-width:0"><span class="dev">${esc(d.name||d.ip)}</span><small>${esc([d.ip,d.agent?prof(d.agent):d.exporter?'node_exporter':'no agent, ping only'].join(' · '))}</small></div>
       ${added?'<span class="tag">Added</span>':`<button class="sm" data-scan-host="${esc(d.ip)}">Add host</button>`}</li>`+
     d.services.map((x,i)=>{const k=x.check==='http'?hostKey(x.url):d.ip+':'+x.port;
-      return `<li class="sub"><div style="min-width:0">${esc(x.name)}<small>${esc(x.check==='http'?x.url:'port '+x.port)}${x.title&&x.title!==x.name?' · '+esc(x.title):''}</small></div>
+      return `<li class="sub"><div style="min-width:0">${esc(x.name)}<small>${esc(x.check==='http'?x.url:(x.check==='minecraft'?'game server, port ':'port ')+x.port)}${x.title&&x.title!==x.name?' · '+esc(x.title):''}</small></div>
         ${svc.has(k)?'<span class="tag">Added</span>':`<button class="sm ghost" data-scan-svc="${esc(d.ip)}|${i}">Add</button>`}</li>`;}).join('');};
   const newAgents=devs.filter(d=>d.agent&&!hosts.has(d.ip)).length;
   $('#mgBody').innerHTML=`${msg?`<p class="okmsg" role="status">${esc(msg)}</p>`:''}
@@ -840,7 +850,7 @@ $('#mgBody').addEventListener('click',async e=>{
   const sb=e.target.closest('[data-scan-svc]');
   if(sb){const[ip,i]=sb.dataset.scanSvc.split('|');const dev=D.devices.find(d=>d.ip===ip),x=dev.services[+i];sb.disabled=true;
     const hostId=addedSets(site).hosts.get(ip)||'';
-    const item=x.check==='http'?{name:x.name,check:'http',url:x.url,host:hostId}:{name:x.name,check:'tcp',address:ip,port:x.port,host:hostId};
+    const item=x.check==='http'?{name:x.name,check:'http',url:x.url,host:hostId}:{name:x.name,check:x.check==='minecraft'?'minecraft':'tcp',address:ip,port:x.port,host:hostId};
     try{const r=await scanAdd(site,'services',item);await scanRefresh(site,`Added "${r.item.name}"${hostId?'':'. Add its host too, to group it under the machine'}.`);}catch(y){err(y.message);sb.disabled=false;}return;}
   const all=e.target.closest('[data-scan-agents]');
   if(all){all.disabled=true;const hs=addedSets(site).hosts;let n=0;

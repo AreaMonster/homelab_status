@@ -183,6 +183,13 @@ Click **Add or edit checks** at the top of the dashboard to add, change or remov
 - **Needs attention** at the top lists everything that's down, offline, too full or too hot, with a button that jumps to it.
 - **Search** with the box at the top, or press `/`. Click a group name to fold it away; that's remembered per browser.
 
+## Game servers, certificates, weekly report, public page
+
+- **Minecraft servers:** pick "Minecraft server" as the check (or let the network scan find them on 25565 and 25577). It speaks the server list ping, so it works for Paper, Velocity and BungeeCord, and the tile shows players online, the version and the MOTD.
+- **Certificates:** every https check also reads the certificate. When one has 14 days or less left, you get an alert, the tile shows it, and it's listed under "Needs attention". That includes public URLs behind Cloudflare. Self-signed certificates on your LAN are skipped.
+- **Weekly report:** every Monday at 09:00 you get a summary on your alert channels: uptime per service (only the ones under 100% are listed), incidents, disk growth with a "full in about N days" estimate, and expiring certificates. Set `TZ=Europe/Zurich` (your zone) in `vps/.env` so it arrives at your 9 o'clock. Change the time with `report_day` and `report_time` under `[alerts]`, turn it off with `weekly_report = false`, or send one now with `docker compose exec homelab-dash python3 collector.py --send-report`.
+- **Public status page:** in Customize, tick "Public page" on what you want to share. It's at `/status` (for example `https://homelab.cedlabs.net/status`), needs no password, and only shows names, up/down, uptime and player counts. It never shows addresses or error messages. Set its title with `status_title` under `[general]`.
+
 ## Discord DMs
 
 The dashboard can DM you from your own Discord bot. It takes about five minutes.
@@ -239,5 +246,6 @@ After you edit config.toml, restart the container with `docker compose restart`.
 - `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`. The reply carries the probe's hosts and services from the page when they've changed.
 - `GET /api/manage` and `POST /api/manage` back the editor and the network scan. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
 - `GET /healthz` returns `ok`.
+- `GET /status` and `GET /api/public` are the public status page and its data. They need no password and only contain what you shared.
 
 Open the page with `?demo` to see it with example data.
