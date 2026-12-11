@@ -127,7 +127,22 @@ In this setup, the page runs on your VPS so you can open it from anywhere. A **p
    ```
    With `COMPOSE_PROFILES=caddy` in `.env`, the bundled Caddy takes ports 80 and 443 and fetches the HTTPS certificate by itself. Open `https://status.example.net` and log in with any username and your password.
 
-   **If the VPS already runs a web server** (nginx, Apache, Traefik, Nginx Proxy Manager...), ports 80 and 443 are taken. Remove the `COMPOSE_PROFILES` line from `.env` and point your existing server at `http://127.0.0.1:8088`. For nginx, that's a server block for your domain with `location / { proxy_pass http://127.0.0.1:8088; proxy_set_header Host $host; }`, plus a certificate from certbot as usual.
+   **If the VPS already runs a web server** (nginx, Apache, Traefik, Nginx Proxy Manager...), ports 80 and 443 are taken. Remove the `COMPOSE_PROFILES` line from `.env` and point your existing server at `http://127.0.0.1:8088`. For nginx, add a site like this, then run `sudo certbot --nginx -d status.example.net` for HTTPS:
+
+   ```nginx
+   server {
+       listen 80;
+       listen [::]:80;
+       server_name status.example.net;
+       client_max_body_size 20m;   # probes upload saved results in one go after an outage
+       location / {
+           proxy_pass http://127.0.0.1:8088;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+   }
+   ```
 
 **At home:**
 
