@@ -121,11 +121,13 @@ In this setup, the page runs on your VPS so you can open it from anywhere. A **p
    ```sh
    python3 -c "import secrets; print(secrets.token_urlsafe(24))"
    ```
-3. Start it from the `vps` folder:
+3. In the `vps` folder, copy `env.example` to `.env` and set your `DOMAIN`. Then start it:
    ```sh
-   DOMAIN=status.example.net docker compose up -d --build
+   docker compose up -d --build
    ```
-   Caddy fetches the HTTPS certificate by itself. Open `https://status.example.net` and log in with any username and your password.
+   With `COMPOSE_PROFILES=caddy` in `.env`, the bundled Caddy takes ports 80 and 443 and fetches the HTTPS certificate by itself. Open `https://status.example.net` and log in with any username and your password.
+
+   **If the VPS already runs a web server** (nginx, Apache, Traefik, Nginx Proxy Manager...), ports 80 and 443 are taken. Remove the `COMPOSE_PROFILES` line from `.env` and point your existing server at `http://127.0.0.1:8088`. For nginx, that's a server block for your domain with `location / { proxy_pass http://127.0.0.1:8088; proxy_set_header Host $host; }`, plus a certificate from certbot as usual.
 
 **At home:**
 
