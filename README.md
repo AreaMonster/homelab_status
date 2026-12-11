@@ -245,6 +245,10 @@ These show on the host card, in the host's details and under "Needs attention" (
 
 Each place runs its checks every `interval` seconds (60 by default, in config.toml), and the page asks for new results every 15 seconds and right away when you come back to the tab. The line under the headline says when each place last reported. Pick **1 hour** for charts with one point per minute; the longer ranges average over 5 minutes or more, so they move slowly. For faster updates set `interval = 30` (or lower) in the probe's config.toml. If a round takes longer than the interval, usually because something doesn't answer and the check waits for its timeout, the log says so.
 
+## Disk space
+
+History is kept for `retention_days` (35 by default) and older data is deleted every hour, so the database stops growing after that and SQLite reuses the freed space. With about 15 services, 5 hosts and 12 VMs it levels off around 150 MB at a 60 s interval and 300 MB at 30 s. The VPS stores the same amount for what the probe sends. Container logs are capped at 30 MB. Lower `retention_days` to use less, though the 30-day views then show less.
+
 ## Proxmox backups
 
 The proxmox agent reads the backups on the node's backup storages (local, NFS, Proxmox Backup Server…) every 30 minutes, plus your backup jobs and how the last runs went. It only reads.

@@ -25,6 +25,11 @@ services:
       - ./data:/data
     environment:
       - TZ=${TZ:-Etc/UTC}
+    logging:            # keep the container log small (30 MB at most)
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   caddy:
     image: caddy:2

@@ -20,3 +20,8 @@ services:
     environment:
       - HOST_ROOT=/host
       - TZ=Etc/UTC   # your time zone, e.g. Europe/Zurich, for log timestamps
+    logging:            # keep the container log small (30 MB at most)
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
