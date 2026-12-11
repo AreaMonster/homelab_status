@@ -28,8 +28,9 @@ header.band{padding-bottom:8px}
 .sub{color:var(--mute);margin:8px 0 0;font-size:15px}
 .demo{display:none;margin-top:14px;padding:10px 14px;border:1px dashed var(--dusk);border-radius:10px;color:var(--mute);font-size:14px}
 .demo.on{display:block}
-button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer}
-button:hover{border-color:var(--dusk)}
+a.btn{display:inline-flex;align-items:center;text-decoration:none}
+button,a.btn{font:500 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer}
+button:hover,a.btn:hover{border-color:var(--dusk)}
 button.sm{min-height:36px;padding:0 10px;font-size:14px}
 button.ghost{background:none}
 :focus-visible{outline:2px solid var(--rose);outline-offset:2px}
@@ -218,6 +219,7 @@ button[aria-pressed=true].tog{background:var(--rose);border-color:var(--rose);co
       <input type="search" class="search" id="q" placeholder="Search  ( / )" aria-label="Search services and hosts">
       <button id="customBtn" class="tog" aria-pressed="false" hidden>Customize</button>
       <button id="editBtn" hidden>Add or edit checks</button>
+      <a class="btn" id="planBtn" href="planner" hidden>Planner</a>
       <div class="seg rng" role="group" aria-label="Time range" id="range">
         <button data-r="24h" aria-pressed="true">24 hours</button><button data-r="7d" aria-pressed="false">7 days</button><button data-r="30d" aria-pressed="false">30 days</button>
       </div>
@@ -408,6 +410,7 @@ function render(){
   document.title=(down.length?`(${down.length} down) `:'')+S.title+' status';
   $('#title').textContent=S.title+' status';
   $('#editBtn').hidden=!(full.can_edit&&!demo);
+  $('#planBtn').hidden=demo;
   $('#headline').textContent=!svcs.length&&!hosts.length?(full.can_edit?'Nothing to check yet. Use "Add or edit checks" to add your services and hosts.':'Nothing configured yet. Add services and hosts to config.toml.'):
     down.length||off.length?[down.length?`${down.length} of ${svcs.length} services down`:'',off.length?`${off.length} host${off.length>1?'s':''} offline`:''].filter(Boolean).join(', ')+'.'
     :`All ${svcs.length} services up and ${hosts.length} hosts online.`;
@@ -696,7 +699,7 @@ function showList(msg){
   $('#mgTitle').textContent='Hosts and services';
   $('#mgSub').textContent='Add, change or remove what gets checked. Items from config.toml show here too, but you change those in the file.';
   $('#mgBody').innerHTML=`${msg?`<p class="okmsg" role="status">${esc(msg)}</p>`:''}
-    <div class="acts" style="margin-top:16px">${scanSitesAll().map(x=>`<button class="pri" data-mg-scan="${esc(x.id)}">Scan ${esc(x.label)} network</button>`).join('')}<button data-mg-new="services">Add service</button><button data-mg-new="hosts">Add host</button></div>
+    <div class="acts" style="margin-top:16px">${scanSitesAll().map(x=>`<button class="pri" data-mg-scan="${esc(x.id)}">Scan ${esc(x.label)} network</button>`).join('')}<button data-mg-plan>From your plan</button><button data-mg-new="services">Add service</button><button data-mg-new="hosts">Add host</button></div>
     <h3 class="grp">Services</h3><ul class="mlist">${[...full.services].sort(byName).map(s=>row('services',s,[many?s.location:'',s.check.toUpperCase(),s.target].filter(Boolean).join(' · '))).join('')||'<li class="empty">None yet.</li>'}</ul>
     <h3 class="grp">Hosts</h3><ul class="mlist">${[...full.hosts].sort(byName).map(h=>row('hosts',h,[many?h.location:'',KIND_TXT[h.kind]||h.kind].filter(Boolean).join(' · '))).join('')||'<li class="empty">None yet.</li>'}</ul>`;
 }
@@ -858,6 +861,94 @@ $('#mgBody').addEventListener('click',async e=>{
     catch(x){err(x.message);all.disabled=false;}}
 });
 mgDlg.addEventListener('close',()=>{scanSite=null;clearTimeout(scanTimer);});
+// ---------- import from the planner (saved on this server at /planner) ----------
+const PLAN_HTTPS=new Set(['443','8006','8443','9443','5001','8920','10443']);
+const PLAN_TCP=new Set(['21','22','25','53','110','143','389','445','587','993','1883','2049','3306','3389','5432','5900','6379','8883','27017','51820']);
+const PLAN_AGENT=new Set(['server','nas','minipc','sbc']),PLAN_PING=new Set(['switch','router','ap','modem']);
+let planData=null;
+function planItems(plan,site){
+  const devs=(plan.devices||[]).filter(d=>d&&(d.status||'owned')==='owned');
+  const svcs=(plan.services||[]).filter(Boolean);
+  const used=new Set(svcs.map(x=>x.host));
+  const D=(mg.discovery||{})[site],seen=new Map((D?.devices||[]).map(d=>[d.ip,d]));
+  const hosts=[],services=[],skipped=[];
+  for(const d of devs){
+    const ip=String(d.ip||'').trim(),t=d.type||'other';
+    if(!ip)continue;
+    const asAgent=PLAN_AGENT.has(t)||(used.has(d.id)&&!PLAN_PING.has(t));
+    if(!asAgent&&!PLAN_PING.has(t))continue;
+    const sc=seen.get(ip);   // a scan that found no agent there means ping only, for now
+    const type=asAgent&&!(sc&&!sc.agent&&!sc.exporter)?'agent':sc&&sc.exporter&&!sc.agent?'exporter':'ping';
+    hosts.push({pid:d.id,ip,item:{name:d.name||ip,type,address:ip,link:''}});
+  }
+  const byId=new Map(devs.map(d=>[d.id,d]));
+  for(const x of svcs){
+    const h=byId.get(x.host),ip=h?String(h.ip||'').trim():'';
+    if(!ip){skipped.push(x.name||'?');continue;}
+    const port=String(x.port||'').trim().split(/[,/ ]/)[0];
+    let item;
+    if(!port)item={check:'ping',address:ip};
+    else if(PLAN_TCP.has(port))item={check:'tcp',address:ip,port};
+    else if(port==='25565'||port==='25577')item={check:'minecraft',address:ip,port};
+    else{const sch=PLAN_HTTPS.has(port)?'https':'http';item={check:'http',url:`${sch}://${ip}${(sch==='https'&&port==='443')||(sch==='http'&&port==='80')?'':':'+port}`};}
+    services.push({ip,item:{name:x.name||'Service',...item}});
+  }
+  return {hosts,services,skipped};
+}
+function svcKey(it){return it.check==='http'?hostKey(it.url):it.check==='ping'?'ping:'+it.address:it.address+':'+it.port;}
+function planAdded(site){
+  const a=addedSets(site);
+  for(const r of mg.services)if((r.site||'')===site&&r.check==='ping')a.svc.add('ping:'+r.address);
+  return a;
+}
+async function showPlan(site,msg){
+  scanSite=site;clearTimeout(scanTimer);
+  const S=mg.sites.find(x=>x.id===site)||mg.sites[0];
+  $('#mgTitle').textContent='Add from your plan';
+  $('#mgSub').textContent='Owned gear with an IP address and its services, from the Planner. Nothing is added until you click Add.';
+  if(!msg||!planData){try{planData=await getJSON('api/plan');}catch(_){planData=null;}}
+  const plan=planData&&planData.plan;
+  const sitePick=scanSitesAll().length>1?`<label>Checked from<select data-plan-site>${scanSitesAll().map(x=>`<option value="${esc(x.id)}"${x.id===site?' selected':''}>${esc(x.label)}</option>`).join('')}</select></label>`:'';
+  if(!plan||!(plan.devices||[]).length){
+    $('#mgBody').innerHTML=`<p class="busy" style="margin-top:14px">Your plan is empty here. Open the <a href="planner">Planner</a>, add your gear (or load your old plan with Import / export), save, then come back.</p><div class="acts"><button data-mg-back>Back</button></div>`;return;}
+  const P=planItems(plan,site),{hosts,svc}=planAdded(site);
+  const newH=P.hosts.filter(h=>!hosts.has(h.ip)),newS=P.services.filter(x=>!svc.has(svcKey(x.item)));
+  const TXT={agent:'agent',ping:'ping only',exporter:'node_exporter'};
+  const desc=it=>it.check==='http'?it.url:it.check==='ping'?'ping '+it.address:(it.check==='minecraft'?'game server ':'port ')+it.address+':'+it.port;
+  $('#mgBody').innerHTML=`${msg?`<p class="okmsg" role="status">${esc(msg)}</p>`:''}
+    <div class="form" style="margin-top:14px">${sitePick}</div>
+    <p class="formerr" role="alert"></p>
+    ${newH.length+newS.length>1?`<div class="acts"><button class="pri" data-plan-all>Add all ${newH.length+newS.length} new items</button><button data-mg-back>Back</button></div>`:'<div class="acts"><button data-mg-back>Back</button></div>'}
+    <h3 class="grp">Hosts</h3><ul class="mlist">${P.hosts.map((h,i)=>`<li><div style="min-width:0">${esc(h.item.name)}<small>${esc(h.ip+' · '+TXT[h.item.type])}</small></div>${hosts.has(h.ip)?'<span class="tag">Added</span>':`<button class="sm" data-plan-host="${i}">Add</button>`}</li>`).join('')||'<li class="empty">No owned gear with an IP address.</li>'}</ul>
+    <h3 class="grp">Services</h3><ul class="mlist">${P.services.map((x,i)=>`<li><div style="min-width:0">${esc(x.item.name)}<small>${esc(desc(x.item))}</small></div>${svc.has(svcKey(x.item))?'<span class="tag">Added</span>':`<button class="sm ghost" data-plan-svc="${i}">Add</button>`}</li>`).join('')||'<li class="empty">No services on gear with an IP address.</li>'}</ul>
+    ${P.skipped.length?`<p class="busy">Skipped, since their machine has no IP in the plan: ${esc(P.skipped.join(', '))}.</p>`:''}
+    <p class="busy">${esc(S.label)} checks these. Agents need install.sh on each machine; hosts without one show as offline until it's installed.</p>`;
+}
+async function planAdd(site,kind,entry){
+  const item={...entry.item};
+  if(kind==='services')item.host=planAdded(site).hosts.get(entry.ip)||'';
+  return scanAdd(site,kind,item);
+}
+async function planRefresh(site,msg){await refresh();try{mg=await getJSON('api/manage');}catch(_){}showPlan(site,msg);}
+$('#mgBody').addEventListener('change',e=>{const s=e.target.closest('[data-plan-site]');if(s)showPlan(s.value);});
+$('#mgBody').addEventListener('click',async e=>{
+  if(e.target.closest('[data-mg-plan]')){const p=mg.sites.find(x=>x.id);showPlan(p?p.id:mg.sites[0].id);return;}
+  const site=scanSite;if(!planData?.plan)return;
+  const P=planItems(planData.plan,site);
+  const err=m=>{const el=$('#mgBody .formerr');if(el)el.textContent=m;};
+  const hb=e.target.closest('[data-plan-host]'),sb=e.target.closest('[data-plan-svc]'),all=e.target.closest('[data-plan-all]');
+  if(!hb&&!sb&&!all)return;
+  const btn=hb||sb||all;btn.disabled=true;
+  try{
+    if(hb){const r=await planAdd(site,'hosts',P.hosts[+hb.dataset.planHost]);return planRefresh(site,`Added host "${r.item.name}".`);}
+    if(sb){const r=await planAdd(site,'services',P.services[+sb.dataset.planSvc]);return planRefresh(site,`Added "${r.item.name}".`);}
+    let n=0;const a=planAdded(site);
+    for(const h of P.hosts)if(!a.hosts.has(h.ip)){await planAdd(site,'hosts',h);n++;}
+    mg=await getJSON('api/manage');const b=planAdded(site);   // hosts first, so services can link to them
+    for(const x of P.services)if(!b.svc.has(svcKey(x.item))){await planAdd(site,'services',x);n++;}
+    await planRefresh(site,`Added ${n} items. ${site?siteLabel(site)+' picks them up within a minute.':''}`);
+  }catch(x){err(x.message);btn.disabled=false;try{mg=await getJSON('api/manage');}catch(_){}}
+});
 async function afterChange(msg){
   await refresh();
   try{mg=await getJSON('api/manage');}catch(_){}

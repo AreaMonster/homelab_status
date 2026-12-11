@@ -8,7 +8,7 @@ A small self-hosted status page for your homelab. Once a minute it checks every 
 - **On a VPS, with a probe at home:** the page can run on a VPS while a probe in your home network does the LAN checks and reports to it. The probe only connects out, so you don't need to open any ports at home.
 - **Power:** watts from Shelly, Tasmota or Home Assistant smart plugs, and load, battery and runtime from a UPS through NUT.
 - **Alerts:** ntfy (phone push), Discord DMs from your own bot, Discord or Slack channels, Gotify, Telegram, email or any webhook. It alerts on down and recovered, disk over a limit, CPU too hot, UPS on battery and UPS battery low. One failed check is treated as a blip. Two in a row count as down, and you can change that.
-- **Linked to the planner:** `import_plan.py` turns a Homelab planner export into a starting config.
+- **The planner is built in:** the Homelab planner runs at `/planner` and saves your plan on the server. "From your plan" in the editor adds its gear and services with one click. `import_plan.py` still turns a planner export into a starting config file.
 
 It's plain Python 3.11+ with no extra packages, so it runs on a Pi.
 
@@ -19,6 +19,8 @@ agent/       the metrics agent for each Linux host (port 9101): vm, baremetal or
 dashboard/   the dashboard. At home it runs as the full dashboard or as the home probe
   collector.py         checks, history (SQLite), alerts, web page and API
   web/index.html       the page
+  web/planner.html     the Homelab planner, saved on the server
+  web/status.html      the public status page
   import_plan.py       planner export -> config.toml
   config.example.toml  every option, explained
   Dockerfile, docker-compose.yml
@@ -190,6 +192,14 @@ Click **Add or edit checks** at the top of the dashboard to add, change or remov
 - **Weekly report:** every Monday at 09:00 you get a summary on your alert channels: uptime per service (only the ones under 100% are listed), incidents, disk growth with a "full in about N days" estimate, and expiring certificates. Set `TZ=Europe/Zurich` (your zone) in `vps/.env` so it arrives at your 9 o'clock. Change the time with `report_day` and `report_time` under `[alerts]`, turn it off with `weekly_report = false`, or send one now with `docker compose exec homelab-dash python3 collector.py --send-report`.
 - **Public status page:** in Customize, tick "Public page" on what you want to share. It's at `/status` (for example `https://homelab.cedlabs.net/status`), needs no password, and only shows names, up/down, uptime and player counts. It never shows addresses or error messages. Set its title with `status_title` under `[general]`.
 
+## The planner
+
+The Homelab planner lives at `/planner` (the "Planner" button on the page). It's the same planner as before: rack, room, network, services and power. The difference is that "Save plan" now stores the plan on the server, in `data/plan.json`, so it's the same on every device. Saving needs the page password, like the editor.
+
+- **Bring your old plan over:** in the old planner, open Import / export and download the JSON. In `/planner`, open Import / export and load that file, then press Save plan.
+- **Add it to the dashboard:** in "Add or edit checks", press "From your plan". It lists owned gear that has an IP address and the services on it, and you add them one at a time or all at once. Servers, NAS boxes, mini PCs and Pis become agent hosts, switches and routers become ping hosts, and services get the right check from their port (https for 443, 8006, 8443 and similar, a port check for SSH or DNS, a Minecraft check for 25565 and 25577, http otherwise). What's already on the page shows as "Added". Planned and wishlist gear is left out.
+- If two devices edit the plan at once, the second save is refused instead of overwriting the first. Export your version, reload and import it again if you want to keep it.
+
 ## Discord DMs
 
 The dashboard can DM you from your own Discord bot. It takes about five minutes.
@@ -245,6 +255,7 @@ After you edit config.toml, restart the container with `docker compose restart`.
 - `GET /api/history?type=service|host|ups&id=<id>&range=24h|7d|30d` returns the time series behind the charts.
 - `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`. The reply carries the probe's hosts and services from the page when they've changed.
 - `GET /api/manage` and `POST /api/manage` back the editor and the network scan. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
+- `GET /api/plan` and `POST /api/plan` load and save the planner's plan (`{base, plan}`; a save based on an older copy gets 409). Same rules as the editor.
 - `GET /healthz` returns `ok`.
 - `GET /status` and `GET /api/public` are the public status page and its data. They need no password and only contain what you shared.
 

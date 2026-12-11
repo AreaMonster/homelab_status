@@ -2251,6 +2251,8 @@ def make_handler(mon, cfg):
     web_dir = os.path.join(HERE, "web")
     cache = {"t": 0, "body": b""}
     lock = threading.Lock()
+    plan_file = os.path.join(cfg["general"]["data_dir"], "plan.json")
+    plan_lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
         server_version = UA
@@ -2313,6 +2315,15 @@ def make_handler(mon, cfg):
                 if res is None:
                     return self._send(400, b'{"error":"bad type"}')
                 return self._send(200, json.dumps(res).encode())
+            if u.path in ("/planner", "/planner/"):
+                with open(os.path.join(web_dir, "planner.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/api/plan":
+                try:
+                    with open(plan_file, "rb") as f:
+                        return self._send(200, f.read())
+                except FileNotFoundError:
+                    return self._send(200, b'{"at":0,"plan":null}')
             if u.path == "/api/manage":
                 info = mon.manage_info()
                 if not info["enabled"]:
@@ -2324,6 +2335,8 @@ def make_handler(mon, cfg):
             path = urllib.parse.urlparse(self.path).path
             if path == "/api/manage":
                 return self._manage()
+            if path == "/api/plan":
+                return self._save_plan()
             # Probes report here. They authenticate with their own token, not the page password.
             if path != "/api/push":
                 return self._send(404, b"Not found", "text/plain")
@@ -2351,6 +2364,42 @@ def make_handler(mon, cfg):
                 return self._send(400, json.dumps({"error": str(e)[:200]}).encode())
             cache["t"] = 0
             self._send(200, json.dumps(reply).encode())
+
+        def _save_plan(self):
+            """The planner saves here. Same rules as the editor: password, header, size."""
+            if not self._authed():
+                return
+            if self.headers.get("X-Homelab-Edit") != "1" or "json" not in self.headers.get("Content-Type", ""):
+                return self._send(403, b'{"error":"Saves must come from the planner page."}')
+            if not mon.can_edit:
+                return self._send(403, b'{"error":"Saving is off. Set a password in config.toml."}')
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = -1
+            if not 0 < n <= 8 << 20:
+                return self._send(413, b'{"error":"The plan is too large."}')
+            try:
+                req = json.loads(self.rfile.read(n))
+                plan = req["plan"]
+                if not isinstance(plan, dict):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                return self._send(400, b'{"error":"Not a plan."}')
+            with plan_lock:
+                try:
+                    with open(plan_file) as f:
+                        cur = json.load(f).get("at", 0)
+                except (OSError, ValueError, AttributeError):
+                    cur = 0
+                if cur and _num(req.get("base")) is not None and req["base"] < cur:
+                    return self._send(409, b'{"error":"Changed elsewhere since you opened it."}')
+                at = int(time.time() * 1000)
+                tmp = plan_file + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"at": at, "plan": plan}, f)
+                os.replace(tmp, plan_file)
+            self._send(200, json.dumps({"ok": True, "at": at}).encode())
 
         def _manage(self):
             if not self._authed():
