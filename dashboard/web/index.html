@@ -557,7 +557,7 @@ function renderServices(){
     const CL=s.containers||(s.container?[s.container]:[]),C=CL[0];
     const conRow=CL.length===1&&s.check!=='docker'?`<div class="dk" title="${esc((C.auto?'Found by its port. ':'')+(C.image||''))}">${DOCKER}<span><b>${esc(C.name)}</b> · ${C.state==='missing'?'not found on '+esc(C.host_name):esc(C.health==='unhealthy'?'unhealthy':C.state)}${C.state==='running'&&C.cpu_pct!=null?' · '+esc(fmtPct(C.cpu_pct,1))+' CPU':''}${C.state==='running'&&C.mem?' · '+esc(fmtBytes(C.mem)):''}${C.restarts?` · ${C.restarts} restart${C.restarts>1?'s':''}`:''}</span></div>`
       :CL.length?`<div class="dk" title="${esc(CL.map(c=>c.name+': '+(c.state==='missing'?'not found':c.health||c.state)).join('\n'))}">${DOCKER}<span>${CL.map(c=>`<span style="color:${c.state==='running'&&c.health!=='unhealthy'?'var(--ink)':'var(--rose)'}">${esc(c.name)}</span>`).join(', ')}${CL.length>1?' · '+esc(conSummary(CL)):''}${CL.some(c=>c.cpu_pct!=null)?' · '+esc(fmtPct(CL.reduce((a,c)=>a+(c.cpu_pct||0),0),1))+' CPU · '+esc(fmtBytes(CL.reduce((a,c)=>a+(c.mem||0),0))):''}</span></div>`:'';
-    const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
+    const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===true&&P.info?.players!=null?' · '+esc(P.info.players)+' players':''}${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
     const L=linkFor(s),nm=L?`<a href="${esc(L.url)}" target="_blank" rel="noopener" title="Opens the ${esc(L.why)}: ${esc(L.url)}">${esc(s.name)}</a>${L.pub?'':''}`:esc(s.name);
     const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
     return `<article class="tile ${isDown(s)?'down':''}" data-id="${esc(s.id)}"${custom?' draggable="true"':''}>
@@ -889,7 +889,7 @@ function renderAttn(){
   for(const l of (full.locations||[]))if(l.kind==='probe'&&l.last&&!l.ok&&(!loc||loc===l.name))rows.push({c:'c',name:l.name,sub:`Stopped reporting ${fmtDur(nowS()-l.last)} ago. Its items show "No data".`});
   for(const x of S.services){if(x.stale)continue;
     if(x.up===false)rows.push({c:'c',x,sub:`${x.err||'No response'} · down since ${fmtTime(x.since,nowS()-x.since>20*3600)}`});
-    if(x.public?.up===false)rows.push({c:'c',x,sub:`Public URL ${x.public.url.replace(/^https?:\/\//,'')}: ${x.public.err||'no response'}`});
+    if(x.public?.up===false)rows.push({c:'c',x,sub:`${/^https?:/.test(x.public.url)?"Public URL":"Public address"} ${x.public.url.replace(/^https?:\/\//,'')}: ${x.public.err||'no response'}`});
     for(const c of [x.info?.cert_days,x.public?.info?.cert_days])if(c!=null&&c<14)rows.push({c:c<0?'c':'w',x,sub:c<0?'Certificate has expired':`Certificate expires in ${Math.max(0,Math.floor(c))} days`});}
   for(const h of S.hosts){if(h.stale)continue;const d=h.data||{};
     if(h.online===false&&h.kind!=='none'){rows.push({c:'c',x:h,sub:`Offline: ${h.err||'no answer'}`});continue;}
@@ -1008,9 +1008,11 @@ function showForm(kind,key){
     <label data-for="http">URL<input name="url" value="${esc(v.url)}" placeholder="http://192.168.1.20:8096" inputmode="url" autocomplete="off">
       <span class="hint">Any answer from 200 to 399, or 401/403 (a login page), counts as up.</span></label>
     <div class="two" data-for="tcp minecraft"><label>Address<input name="address" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label><label>Port<input name="port" value="${esc(v.port)}" inputmode="numeric" placeholder="22"></label></div>
+    <p class="hint" data-for="tcp minecraft" style="margin:-6px 0 0">The address on your network. For a server you only reach from outside, leave it empty and fill in the public address below: it's then checked from ${esc(mg.sites[0].label)}.</p>
     <label data-for="ping">Address<input name="address_ping" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label>
-    <label>Public URL<input name="public_url" value="${esc(v.public_url)}" placeholder="https://jellyfin.example.com" inputmode="url" autocomplete="off">
-      <span class="hint">Optional. Also checked from ${esc(mg.sites[0].label)}, over the internet, and shown on the same tile. Works with Cloudflare tunnels: when the tunnel is down, this shows as down.</span></label>
+    <label data-for="http tcp minecraft ping"><span data-pubname>Public URL</span><input name="public_url" value="${esc(v.public_url)}" placeholder="https://jellyfin.example.com" autocomplete="off">
+      <span class="hint" data-for="http ping">Optional. Also checked from ${esc(mg.sites[0].label)}, over the internet, and shown on the same tile. Clicking the name opens it while it's up. Works with Cloudflare tunnels: when the tunnel is down, this shows as down.</span>
+      <span class="hint" data-for="tcp minecraft">Optional. The address players or apps use from outside, like play.example.com:25565. ${esc(mg.sites[0].label)} runs the same check against it over the internet and shows it on the same tile. Include the port if your domain uses an SRV record.</span></label>
     <label>Runs on host<select name="host"></select><span class="hint">Optional. Groups it under that host's name.</span></label>
     <fieldset data-con hidden style="border:0;padding:0;margin:0;display:grid;gap:6px"><legend style="font-size:14px;color:var(--mute);padding:0;margin-bottom:6px">Docker containers</legend>
       <div data-conlist style="display:grid;gap:4px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:#150b19"></div>
@@ -1061,7 +1063,8 @@ function showForm(kind,key){
     f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';fillCons();};
   const sync=()=>{const t=kind==='services'?f.check.value:f.type.value;
     for(const el of f.querySelectorAll('[data-for]'))el.hidden=!el.dataset.for.split(' ').includes(t);
-    if(kind==='services')f.port.placeholder=t==='minecraft'?'25565':'22';
+    if(kind==='services'){f.port.placeholder=t==='minecraft'?'25565':'22';const mc=t==='minecraft'||t==='tcp';
+      f.querySelector('[data-pubname]').textContent=mc?'Public address':'Public URL';f.public_url.placeholder=t==='minecraft'?'play.example.com:25565':t==='tcp'?'vpn.example.com:51820':'https://jellyfin.example.com';}
     if(kind==='hosts')f.address.placeholder=t==='ping'?'192.168.1.1':'192.168.1.50';};
   f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='host'){v.container='';fillCons();}if(e.target.name==='check'||e.target.name==='type'){sync();fillCons();}});
   fillHosts();sync();f.name.focus();

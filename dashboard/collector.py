@@ -218,7 +218,10 @@ def norm_service(s, host_ids):
                    ", ".join(c.replace("compose:", "compose project ") for c in s["containers"]) if s["check"] == "docker" else s["address"])
     s.setdefault("link", s["url"] if s["check"] == "http" else "")
     if s.get("public_url"):
-        s["public_url"] = _clean_url(s["public_url"], f"public_url of {s['name']}")
+        try:
+            s["public_url"] = _clean_public(s["public_url"], s["check"], s.get("port"))
+        except ValueError as e:
+            raise ValueError(f"public_url of {s['name']}: {e}") from None
     return s
 
 
@@ -254,6 +257,22 @@ def _clean_url(v, what, default_port=None, default_path=""):
     if default_port and u.port is None and not u.path.strip("/"):
         v = f"{u.scheme}://{u.netloc}:{default_port}{default_path}"
     return v
+
+
+def _clean_public(v, check, port=None):
+    """The public side of a service: a web address for web checks, host:port for
+    Minecraft and port checks (checked from the server, over the internet)."""
+    if check not in ("tcp", "minecraft"):
+        return _clean_url(v, "public URL")
+    v = re.sub(r"^[a-z]+://", "", str(v or "").strip()).rstrip("/")
+    host, sep, p = v.rpartition(":")
+    if not sep or not p.isdigit():
+        host, p = v, str(port or (25565 if check == "minecraft" else ""))
+    if not p.isdigit() or not 1 <= int(p) <= 65535:
+        raise ValueError("Add the port to the public address, like play.example.com:25565.")
+    if not valid_address(host):
+        raise ValueError("The public address should be a host name or IP, like play.example.com:25565.")
+    return f"{host}:{int(p)}"
 
 
 def _clean_text(raw, key, limit):
@@ -316,6 +335,13 @@ def clean_item(kind, raw, sites, site_hosts):
     elif check == "docker":
         pass  # checked below, once host and containers are known
     elif check in ("tcp", "ping", "minecraft"):
+        pub = str(raw.get("public_url") or "").strip()
+        if check != "ping" and not str(raw.get("address") or "").strip() and pub:
+            # Only a public address: check that one, from the server over the internet.
+            host, _, port = _clean_public(pub, check, raw.get("port") or None).rpartition(":")
+            raw = {**raw, "address": host, "port": int(port), "public_url": ""}
+            if "" in sites and not raw.get("host"):
+                out["site"] = site = ""
         addr = str(raw.get("address") or "").strip()
         if not valid_address(addr):
             raise ValueError("Enter an IP address or host name.")
@@ -332,7 +358,9 @@ def clean_item(kind, raw, sites, site_hosts):
     out["check"] = check
     pub = str(raw.get("public_url") or "").strip()
     if pub:
-        out["public_url"] = _clean_url(pub, "public URL")
+        if check == "docker":
+            raise ValueError("A Docker check has no public address. Leave it empty.")
+        out["public_url"] = _clean_public(pub, check, out.get("port"))
     host = str(raw.get("host") or "")
     if host:
         if host not in site_hosts.get(site, {}):
@@ -1454,8 +1482,12 @@ class Monitor:
                 continue
             pid = "public:" + gid
             try:
-                sv = norm_service({"id": pid, "name": f"{m['name']} public URL", "check": "http",
-                                   "url": str(m["public_url"]), "alert": m.get("alert") is not False}, set())
+                base = {"id": pid, "name": f"{m['name']} public address", "alert": m.get("alert") is not False}
+                if m.get("check") in ("tcp", "minecraft"):
+                    host, _, port = str(m["public_url"]).rpartition(":")
+                    sv = norm_service({**base, "check": m["check"], "address": host, "port": int(port)}, set())
+                else:
+                    sv = norm_service({**base, "name": f"{m['name']} public URL", "check": "http", "url": str(m["public_url"])}, set())
             except ValueError:
                 continue
             sv["parent"] = gid
