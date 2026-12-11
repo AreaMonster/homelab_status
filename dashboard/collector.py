@@ -1258,9 +1258,11 @@ def make_handler(mon, cfg):
             return False
 
         def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            if u.path == "/healthz":   # open, so uptime checks work; says nothing about the lab
+                return self._send(200, b"ok", "text/plain")
             if not self._authed():
                 return
-            u = urllib.parse.urlparse(self.path)
             if u.path in ("/", "/index.html"):
                 with open(os.path.join(web_dir, "index.html"), "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
@@ -1277,8 +1279,6 @@ def make_handler(mon, cfg):
                 if res is None:
                     return self._send(400, b'{"error":"bad type"}')
                 return self._send(200, json.dumps(res).encode())
-            if u.path == "/healthz":
-                return self._send(200, b"ok", "text/plain")
             self._send(404, b"Not found", "text/plain")
 
         def do_POST(self):
