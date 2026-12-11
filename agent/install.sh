@@ -8,6 +8,8 @@
 #
 # Optional: AGENT_TOKEN=secret sudo -E sh install.sh proxmox   (the collector then needs token = "secret")
 set -e
+# Work from the folder this script is in, wherever it's run from.
+cd "$(dirname "$0")"
 PROFILE="${1:-auto}"
 case "$PROFILE" in auto|vm|baremetal|proxmox) ;; *) echo "Unknown version '$PROFILE'. Use vm, baremetal, proxmox or leave it out."; exit 1;; esac
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo."; exit 1; }
