@@ -117,7 +117,9 @@ ping = "10.0.1.1"
 #   link = "https://jellyfin.lab" what clicking the name opens (default: url)
 #   expect = "200-399,401,403"    HTTP codes that count as up (the default)
 #   public_url = "https://jellyfin.example.com"   also checked by the server over the internet
-#   container = "jellyfin"   the Docker container behind it (found by port when left out)
+#   containers = ["jellyfin"]     its Docker containers; "compose:media" = a whole compose project
+#                                 (found by port when left out)
+#   check = "docker"              up while all its containers run (needs host and containers)
 #   keyword = "Jellyfin"          also require this text in the page
 #   verify_tls = false            self-signed certificates are fine by default
 #   timeout = 5                   seconds

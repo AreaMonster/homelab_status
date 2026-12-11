@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Homelab status</title>
 <meta name="claude:search" content="A live status dashboard for a self-hosted homelab. Shows whether each service is up, its response time and uptime over a day, week or month, plus CPU, memory, disk, temperature and power for every host and UPS, with history charts and a log of alerts. Dark rack-room look, similar to Uptime Kuma or a Grafana home dashboard.">
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20x%3D%222%22%20y%3D%222%22%20width%3D%2260%22%20height%3D%2260%22%20rx%3D%2214%22%20fill%3D%22%232d1f33%22/%3E%3Crect%20x%3D%2213%22%20y%3D%2213%22%20width%3D%2238%22%20height%3D%2210%22%20rx%3D%223%22%20fill%3D%22%238f7aa8%22/%3E%3Crect%20x%3D%2213%22%20y%3D%2227%22%20width%3D%2238%22%20height%3D%2210%22%20rx%3D%223%22%20fill%3D%22%238f7aa8%22/%3E%3Crect%20x%3D%2213%22%20y%3D%2241%22%20width%3D%2238%22%20height%3D%2210%22%20rx%3D%223%22%20fill%3D%22%238f7aa8%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2218%22%20r%3D%222.2%22%20fill%3D%22%23ff8fa3%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2232%22%20r%3D%222.2%22%20fill%3D%22%23ff8fa3%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2246%22%20r%3D%222.2%22%20fill%3D%22%23ff8fa3%22/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -362,6 +362,10 @@ const fmtIO=b=>b==null?'–':fmtBytes(b)+'/s';
 const mini=(pct,warn=90)=>`<span class="mini"><i class="${sev(pct,warn)}" style="width:${Math.max(0,Math.min(100,pct||0))}%"></i></span>`;
 const PROFILE_TXT=d=>({proxmox:'Proxmox host'+(d.pve_version?' '+d.pve_version:''),baremetal:'Bare metal',vm:d.virt&&!['vm','kvm','qemu','vmware','oracle','microsoft','xen','parallels'].includes(d.virt)?'Container ('+d.virt+')':'Virtual machine'})[d.profile];
 const DOCKER='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8.2h12.6c.3-1 .9-1.6 1.9-1.8-.4-.6-1.1-.8-1.8-.7-.1-.6-.5-1.1-1-1.4l-.3.4c-.4.5-.5 1.2-.3 1.8H1z" fill="#3b9ce8"/><rect x="2.6" y="5.4" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="4.8" y="5.4" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="7" y="5.4" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="4.8" y="3.2" width="1.8" height="1.6" fill="#3b9ce8"/><rect x="7" y="3.2" width="1.8" height="1.6" fill="#3b9ce8"/><path d="M1.2 9c.4 2.8 2.5 4.4 5.6 4.4 3.6 0 6-1.7 7-4.4z" fill="#3b9ce8"/></svg>';
+// where clicking a service goes: its public URL while that answers, else the local address
+const linkFor=s=>{const pub=s.public&&s.public.up!==false?safeUrl(s.public.url):'';const loc=safeUrl(s.link)||(s.check==='http'?safeUrl(s.target):'');
+  return pub?{url:pub,why:'public address'+(loc?'':''),pub:true}:loc?{url:loc,why:s.public?'local address, the public one is down':'local address',pub:false}:null;};
+const conSummary=list=>{const on=list.filter(c=>c.state==='running'&&c.health!=='unhealthy').length;return list.length===1?'':`${on} of ${list.length} healthy`;};
 const cState=c=>c.state==='running'?(c.health==='unhealthy'?'warn':'up'):c.state==='missing'?'unk':c.state==='restarting'?'warn':'down';
 
 // ---------- data access ----------
@@ -466,6 +470,13 @@ function stripTip(el){
   tip.style.top=(rc.top-hr.top-tip.offsetHeight-8+(host===document.body?0:hr.top))+'px';
 }
 
+// the browser tab: the rack icon, with a red or amber dot when something needs a look
+let favLevel=null;
+function setFavicon(dot){
+  if(dot===favLevel)return;favLevel=dot;
+  const svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="2" y="2" width="60" height="60" rx="14" fill="#2d1f33"/><rect x="13" y="13" width="38" height="10" rx="3" fill="#8f7aa8"/><rect x="13" y="27" width="38" height="10" rx="3" fill="#8f7aa8"/><rect x="13" y="41" width="38" height="10" rx="3" fill="#8f7aa8"/><circle cx="19" cy="18" r="2.2" fill="#ff8fa3"/><circle cx="19" cy="32" r="2.2" fill="#ff8fa3"/><circle cx="19" cy="46" r="2.2" fill="#ff8fa3"/>${dot?`<circle cx="50" cy="14" r="13" fill="${dot}" stroke="#1a0f1f" stroke-width="4"/>`:''}</svg>`;
+  document.querySelector('link[rel=icon]').href='data:image/svg+xml,'+encodeURIComponent(svg);
+}
 // ---------- render ----------
 function render(){
   if(dragEl)return;   // don't rebuild the page under a drag
@@ -500,6 +511,7 @@ function render(){
     ...(gs.length?[[`${gs.filter(g=>g.status==='running').length}/${gs.length}`,'VMs and LXCs running']]:[]),
   ].map(([b,s,c])=>`<div class="stat ${c||''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
   renderAttn();renderServices();renderHosts();renderUps();renderEvents();
+  setFavicon(down.length||off.length?'#dc3c3d':$('#attn li.w')?'#fbb315':'');
   $('#foot').textContent=(demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.';
 }
 // one button per place (this server, each probe): shows whether it's reporting, and filters the page
@@ -526,7 +538,7 @@ try{collapsed=new Set(JSON.parse(localStorage.getItem('homelab-dash-collapsed')|
 const byLayout=(items,kind)=>{const L=full.layout?.[kind]||[],m=new Map(L.map((id,i)=>[id,i]));return items.map((x,i)=>[x,m.has(x.id)?m.get(x.id):1e6+i]).sort((a,b)=>a[1]-b[1]).map(a=>a[0]);};
 const groupNames=items=>{const names=[...new Set(items.map(s=>s.group||''))],L=full.layout?.groups||[];
   return names.sort((a,b)=>{const ia=L.indexOf(a),ib=L.indexOf(b);if(ia>=0||ib>=0)return(ia<0?1e6:ia)-(ib<0?1e6:ib);return(a===''?1:0)-(b===''?1:0)||a.localeCompare(b);});};
-const matchQ=x=>!q||[x.name,x.group,x.target,x.host_name,x.location,x.kind,x.data?.hostname,x.public?.url].filter(Boolean).join(' ').toLowerCase().includes(q);
+const matchQ=x=>!q||[x.name,x.group,x.target,x.host_name,x.location,x.kind,x.data?.hostname,x.public?.url,x.data?.os,...(x.containers||[]).map(c=>c.name),...(x.data?.containers||[]).map(c=>c.name+' '+c.image),...(x.data?.guests||[]).map(g=>g.name)].filter(Boolean).join(' ').toLowerCase().includes(q);
 const muteSel=x=>{const opts=[[0,'Alerts on'],[1,'Pause 1 hour'],[8,'Pause 8 hours'],[24,'Pause 1 day'],[168,'Pause 1 week']];
   return `<select data-mute="${esc(x.id)}" aria-label="Alerts for ${esc(x.name)}">${x.muted_until?`<option value="" selected>Paused until ${esc(fmtTime(x.muted_until,true))}</option>`:''}${opts.map(([h,l])=>`<option value="${h}"${!x.muted_until&&!h?' selected':''}>${l}</option>`).join('')}</select>`;};
 const arrHTML=x=>`<div class="arr"><button class="sm" data-move="-1" aria-label="Move ${esc(x.name)} earlier">←</button><button class="sm" data-move="1" aria-label="Move ${esc(x.name)} later">→</button>${muteSel(x)}<label class="share"><input type="checkbox" data-share="${esc(x.id)}"${x.shared?' checked':''}>Public page</label></div>`;
@@ -542,13 +554,15 @@ function renderServices(){
     const I=s.info||{},cd=[I.cert_days,s.public?.info?.cert_days].filter(v=>v!=null).sort((a,b)=>a-b)[0];
     const infoRow=(I.players!=null?`<div class="pub" title="${esc(I.motd||'')}">${ICON.up.replace('var(--good)','var(--dusk)')}<span><b>${I.players}${I.max!=null?' / '+I.max:''}</b> players${I.version?' · '+esc(I.version):''}${I.motd?' · '+esc(I.motd):''}</span></div>`:'')+
       (cd!=null&&cd<30?`<div class="paused" style="${cd<0?'color:var(--rose)':''}">${ICON.warn}${cd<0?'Certificate expired':`Certificate expires in ${Math.max(0,Math.floor(cd))} day${Math.floor(cd)===1?'':'s'}`}</div>`:'');
-    const C=s.container,conRow=C?`<div class="dk" title="${esc((C.auto?'Found by its port. ':'')+(C.image||''))}">${DOCKER}<span><b>${esc(C.name)}</b> · ${C.state==='missing'?'not found on '+esc(C.host_name):esc(C.health==='unhealthy'?'unhealthy':C.state)}${C.state==='running'&&C.cpu_pct!=null?' · '+esc(fmtPct(C.cpu_pct,1))+' CPU':''}${C.state==='running'&&C.mem?' · '+esc(fmtBytes(C.mem)):''}${C.restarts?` · ${C.restarts} restart${C.restarts>1?'s':''}`:''}</span></div>`:'';
+    const CL=s.containers||(s.container?[s.container]:[]),C=CL[0];
+    const conRow=CL.length===1&&s.check!=='docker'?`<div class="dk" title="${esc((C.auto?'Found by its port. ':'')+(C.image||''))}">${DOCKER}<span><b>${esc(C.name)}</b> · ${C.state==='missing'?'not found on '+esc(C.host_name):esc(C.health==='unhealthy'?'unhealthy':C.state)}${C.state==='running'&&C.cpu_pct!=null?' · '+esc(fmtPct(C.cpu_pct,1))+' CPU':''}${C.state==='running'&&C.mem?' · '+esc(fmtBytes(C.mem)):''}${C.restarts?` · ${C.restarts} restart${C.restarts>1?'s':''}`:''}</span></div>`
+      :CL.length?`<div class="dk" title="${esc(CL.map(c=>c.name+': '+(c.state==='missing'?'not found':c.health||c.state)).join('\n'))}">${DOCKER}<span>${CL.map(c=>`<span style="color:${c.state==='running'&&c.health!=='unhealthy'?'var(--ink)':'var(--rose)'}">${esc(c.name)}</span>`).join(', ')}${CL.length>1?' · '+esc(conSummary(CL)):''}${CL.some(c=>c.cpu_pct!=null)?' · '+esc(fmtPct(CL.reduce((a,c)=>a+(c.cpu_pct||0),0),1))+' CPU · '+esc(fmtBytes(CL.reduce((a,c)=>a+(c.mem||0),0))):''}</span></div>`:'';
     const P=s.public,pubRow=P?`<div class="pub" title="${esc(P.url)}">${P.up===true?ICON.up:P.up===false?ICON.down:ICON.unk}<span>Public <b>${P.up===true?esc(fmtMs(P.ms)):P.up===false?'down':'waiting'}</b>${P.up===false&&P.err?' · '+esc(P.err):''} · ${esc(P.url.replace(/^https?:\/\//,''))}</span></div>`:'';
-    const nm=safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.name)}</a>`:esc(s.name);
+    const L=linkFor(s),nm=L?`<a href="${esc(L.url)}" target="_blank" rel="noopener" title="Opens the ${esc(L.why)}: ${esc(L.url)}">${esc(s.name)}</a>${L.pub?'':''}`:esc(s.name);
     const where=[s.host_name,s.target.replace(/^https?:\/\//,'')].filter(Boolean).join(' · ');
     return `<article class="tile ${isDown(s)?'down':''}" data-id="${esc(s.id)}"${custom?' draggable="true"':''}>
       <div class="hd"><div><h3>${nm}</h3><div class="where" title="${esc(where)}">${locTag(s)}${esc(where)}</div></div>${st}</div>
-      <div class="nums"><span><b>${esc(fmtMs(s.ms).replace(' ms',''))}</b>ms</span><span><b>${esc(fmtUp(s.uptime[range]))}</b>up, ${esc(rangeName())}</span></div>
+      <div class="nums">${s.check==='docker'?`<span><b>${esc(String(CL.filter(c=>c.state==='running'&&c.health!=='unhealthy').length))}/${CL.length}</b>healthy</span>`:`<span><b>${esc(fmtMs(s.ms).replace(' ms',''))}</b>ms</span>`}<span><b>${esc(fmtUp(s.uptime[range]))}</b>up, ${esc(rangeName())}</span></div>
       ${pubRow}${conRow}${infoRow}${pausedHTML(s)}
       ${stripHTML(s.hours.map(h=>({...h,b:3600})))}
       <div class="stripax"><span>24 h ago</span><span>now</span></div>
@@ -682,15 +696,15 @@ document.addEventListener('click',e=>{
 });
 const th=(cols)=>`<thead><tr>${cols.map(([t,n,sortable],i)=>`<th${sortable===false?'':` data-sort="${i}"`}${n?' class="n"':''}>${esc(t)}</th>`).join('')}</tr></thead>`;
 
-async function openService(id){
+async function openService(id,quiet){
   const s=full.services.find(x=>x.id===id);if(!s)return;openDlg={kind:'service',id};
   const st=s.stale?pill('unk','No data'):s.up===false?pill('down','Down'):s.up===true?pill('up','Up'):pill('unk','Waiting');
   $('#dlgTitle').innerHTML=esc(s.name)+' '+st;
-  const C=s.container,I=s.info||{};
-  $('#dlgSub').innerHTML=[`${esc(s.check.toUpperCase())} · ${safeUrl(s.link)?`<a href="${esc(safeUrl(s.link))}" target="_blank" rel="noopener">${esc(s.target)}</a>`:esc(s.target)}`,
-    s.host_name?`on <a href="#" data-host="${esc(s.host||C?.host||'')}">${esc(s.host_name)}</a>`:'',s.location?'checked from '+esc(s.location):'',
+  const CL=s.containers||(s.container?[s.container]:[]),I=s.info||{},L=linkFor(s);
+  $('#dlgSub').innerHTML=[`${esc(s.check==='docker'?'Docker':s.check.toUpperCase())} · ${esc(s.target)}`,L?`opens <a href="${esc(L.url)}" target="_blank" rel="noopener">${esc(L.url.replace(/^https?:\/\//,''))}</a> (${esc(L.why)})`:'',
+    s.host_name?`on <a href="#" data-host="${esc(s.host||CL[0]?.host||'')}">${esc(s.host_name)}</a>`:'',s.location?'checked from '+esc(s.location):'',
     s.since?`${s.up?'up':'down'} for ${esc(fmtDur(nowS()-s.since))}`:''].filter(Boolean).join(' · ');
-  const body=$('#dlgBody');body.innerHTML='<p class="empty">Loading…</p>';openDialog();
+  const body=$('#dlgBody');if(!quiet)body.innerHTML='<p class="empty">Loading…</p>';openDialog();
   let h,pd=null,D={};
   try{[h,D]=await Promise.all([history('service',id),detail('service',id).catch(()=>({}))]);if(s.public)pd=await history('service',s.public.id);}
   catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
@@ -699,14 +713,14 @@ async function openService(id){
   const cd=[I.cert_days,s.public?.info?.cert_days].filter(v=>v!=null).sort((a,b)=>a-b)[0];
   body.innerHTML=`<div class="kpis">
       ${kpi(fmtUp(U['24h']),'uptime, 24 hours',upBad(U['24h']))}${kpi(fmtUp(U['7d']),'uptime, 7 days',upBad(U['7d']))}${kpi(fmtUp(U['30d']),'uptime, 30 days',upBad(U['30d']))}
-      ${kpi(fmtMs(M.avg),'average response, '+rangeName())}${kpi(fmtMs(M.p95),'95% answer within')}${kpi(fmtMs(M.max),'slowest answer')}
+      ${s.check==='docker'?'':kpi(fmtMs(M.avg),'average response, '+rangeName())+kpi(fmtMs(M.p95),'95% answer within')+kpi(fmtMs(M.max),'slowest answer')}
       ${D.players?kpi(String(D.players.peak),'most players, '+rangeName()):''}
       ${cd!=null?kpi(cd<0?'Expired':Math.floor(cd)+' days','until the certificate expires',cd<14):''}
     </div>
     ${M.n?`<div class="chips"><span class="chip">fastest ${esc(fmtMs(M.min))}</span><span class="chip">median ${esc(fmtMs(M.p50))}</span><span class="chip">99% within ${esc(fmtMs(M.p99))}</span><span class="chip">${esc(M.n.toLocaleString())} successful checks</span></div>`:''}
-    ${C?`<div class="dsec"><h3>Docker container <small>${C.auto?'linked by its published port':'picked in the editor'}</small></h3>
-      <div class="kpis" style="margin-top:0">${kpi(C.name,C.image||'container')}${kpi(C.state==='missing'?'Not found':C.health==='unhealthy'?'Unhealthy':C.state,C.status||'state',C.state!=='running'||C.health==='unhealthy')}${C.cpu_pct!=null?kpi(fmtPct(C.cpu_pct,1),'CPU'):''}${C.mem?kpi(fmtBytes(C.mem),'memory'):''}${kpi(String(C.restarts??0),'restarts',C.restarts>3)}</div></div>`:''}
-    <div class="dsec"><div class="chart" id="dRt"></div></div>
+    ${CL.length?`<div class="dsec"><h3>Docker container${CL.length>1?'s':''} <small>${CL[0].auto?'linked by its published port':s.check==='docker'?'the service is up while all of these run and none is unhealthy':'picked in the editor'}</small></h3>
+      <div class="dtbl"><table>${th([['Container',0,false],['State',0,false],['CPU',1,false],['Memory',1,false],['Restarts',1,false]])}<tbody>${CL.map(c=>`<tr class="${c.state==='running'?'':'off'}"><td>${ICON[cState(c)]} ${esc(c.name)}${c.image?`<br><small>${esc(c.image)}</small>`:''}</td><td>${esc(c.state==='missing'?'not found on '+c.host_name:c.health&&c.state==='running'?c.health:c.status||c.state)}</td><td class="n">${c.cpu_pct!=null?mini(c.cpu_pct)+esc(fmtPct(c.cpu_pct,1)):''}</td><td class="n">${c.mem?esc(fmtBytes(c.mem)):''}</td><td class="n" style="${c.restarts>3?'color:var(--rose)':''}">${esc(c.restarts??'')}</td></tr>`).join('')}</tbody></table></div></div>`:''}
+    ${s.check==='docker'?'':'<div class="dsec"><div class="chart" id="dRt"></div></div>'}
     ${(h.players||[]).some(v=>v!=null)?`<div class="dsec"><div class="chart" id="dPl"></div></div>`:''}
     <div class="dsec"><h3>Availability, ${esc(rangeName())}${pd?' <small>from '+esc(s.location||'the server')+'</small>':''}</h3><div id="dStrip"></div></div>
     ${pd?`<div class="dsec"><h3>Availability of the public URL <small>${esc(s.public.url)}</small></h3><div id="dStrip2"></div></div>`:''}
@@ -718,19 +732,20 @@ async function openService(id){
   $('#dStrip').innerHTML=stripHTML(cellsOf(h),'bigstrip')+ax;
   if(pd)$('#dStrip2').innerHTML=stripHTML(cellsOf(pd),'bigstrip')+ax;
   const msFmt=(v,a)=>v==null?'–':a?num(v):fmtMs(v);
-  if(pd){
+  if(s.check==='docker'){}
+  else if(pd){
     const ts=[...new Set([...h.t,...pd.t])].sort((a,b)=>a-b),at=(x,k)=>{const m=new Map(x.t.map((t,j)=>[t,x[k][j]]));return ts.map(t=>m.get(t)??null);};
     lineChart($('#dRt'),{d:{range:h.range,bucket:h.bucket,t:ts,ms:at(h,'ms'),pms:at(pd,'ms')},label:'Response time',fmt:msFmt,series:[{key:'ms',name:s.location||'Local',color:SERIES[0]},{key:'pms',name:'Public URL',color:SERIES[1]}],h:220});
   }else lineChart($('#dRt'),{d:h,label:'Response time',fmt:msFmt,series:[{key:'ms',name:'Average',color:SERIES[0]},...((h.ms_max||[]).some(v=>v!=null)&&h.bucket>60?[{key:'ms_max',name:'Slowest',color:SERIES[1]}]:[])],h:220});
   if($('#dPl'))lineChart($('#dPl'),{d:h,label:'Players online',fmt:(v,a)=>v==null?'–':a?num(v):Math.round(v)+' players',series:[{key:'players',name:'Average',color:SERIES[2]},{key:'players_max',name:'Peak',color:SERIES[0]}],h:180});
 }
 
-async function openHost(id){
+async function openHost(id,quiet){
   const h=full.hosts.find(x=>x.id===id);if(!h)return;openDlg={kind:'host',id};
   const d=h.data||{},st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
   $('#dlgTitle').innerHTML=esc(h.name)+' '+st;
   $('#dlgSub').innerHTML=[PROFILE_TXT(d)||h.kind,d.os,d.kernel?'kernel '+d.kernel:'',d.cpu_model?(d.cores?d.cores+' × ':'')+d.cpu_model:d.cores?d.cores+' cores':'',d.arch,d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.location?'checked from '+h.location:''].filter(Boolean).map(esc).join(' · ')+(safeUrl(h.link)?` · <a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener">web UI</a>`:'');
-  const body=$('#dlgBody');body.innerHTML='<p class="empty">Loading…</p>';openDialog();
+  const body=$('#dlgBody');if(!quiet)body.innerHTML='<p class="empty">Loading…</p>';openDialog();
   let H,D={};
   try{[H,D]=await Promise.all([history('host',id),detail('host',id).catch(()=>({}))]);}catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
   if(openDlg?.id!==id)return;
@@ -774,15 +789,17 @@ async function openHost(id){
   let dockHTML='';
   if(c.length){
     const groups={};for(const x of c)(groups[x.project||'']??=[]).push(x);
-    const linked=new Map(full.services.filter(sv=>sv.container&&sv.container.host===h.id).map(sv=>[sv.container.name,sv]));
+    const linked=new Map();for(const sv of full.services)for(const cc of sv.containers||[])if(cc.host===h.id&&!linked.has(cc.name))linked.set(cc.name,sv);
+    const canAdd=full.can_edit&&!demo&&siteOfHost(h)!=null;
     const row=x=>{const on=x.state==='running',mp=x.mem&&x.mem_limit?100*x.mem/x.mem_limit:null,sv=linked.get(x.name);
-      return `<tr class="${on?'':'off'}" data-v="${esc([x.name,x.project||'',x.state,on?x.cpu_pct??'':'',on?x.mem??'':'',on?(x.net_in||0)+(x.net_out||0):'',x.restarts??''].join('|'))}"><td>${ICON[cState(x)]} ${esc(x.name)}${sv?` <a href="#" data-hist="${esc(sv.id)}" class="chip" style="text-decoration:none">${esc(sv.name)}</a>`:''}<br><small>${esc(x.image)}</small></td>
+      return `<tr class="${on?'':'off'}" data-v="${esc([x.name,x.project||'',x.state,on?x.cpu_pct??'':'',on?x.mem??'':'',on?(x.net_in||0)+(x.net_out||0):'',x.restarts??''].join('|'))}"><td>${ICON[cState(x)]} ${esc(x.name)}${sv?` <a href="#" data-hist="${esc(sv.id)}" class="chip" style="text-decoration:none">${esc(sv.name)}</a>`:canAdd?` <button class="sm ghost" style="min-height:28px;padding:0 8px;font-size:12px" data-con-add="${esc(x.name)}">+ Add as service</button>`:''}<br><small>${esc(x.image)}</small></td>
         <td>${esc(x.health&&on?x.health:x.status||x.state)}${x.ports?.length?`<br><small>port${x.ports.length>1?'s':''} ${esc(x.ports.join(', '))}</small>`:''}</td>
         <td class="n">${on&&x.cpu_pct!=null?mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1)):''}</td><td class="n">${on&&x.mem?esc(fmtBytes(x.mem)):''}${mp!=null&&mp<99?' <small>'+esc(fmtPct(mp))+' of limit</small>':''}</td>
         <td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n" style="${x.restarts>3?'color:var(--rose)':''}">${esc(x.restarts??'')}</td></tr>`;};
     const names=Object.keys(groups).sort((a,b)=>(a==='')-(b==='')||a.localeCompare(b));
     dockHTML=`<div class="dsec"><h3>Docker containers <small>${c.filter(x=>x.state==='running').length} of ${c.length} running${c.filter(x=>x.health==='unhealthy').length?' · '+c.filter(x=>x.health==='unhealthy').length+' unhealthy':''}</small></h3><div class="dtbl"><table>${th([['Container'],['State'],['CPU',1],['Memory',1],['Network',1],['Restarts',1]])}<tbody>${
-      names.map(n=>(names.length>1?`<tr class="grp"><td colspan="6">${esc(n?n+' (compose)':'Other containers')}</td></tr>`:'')+groups[n].map(row).join('')).join('')}</tbody></table></div></div>`;
+      names.map(n=>(names.length>1||n?`<tr class="grp"><td colspan="6">${esc(n?n+' (compose)':'Other containers')}${n&&canAdd&&!full.services.some(sv=>(sv.picked||[]).includes('compose:'+n)&&(sv.containers||[])[0]?.host===h.id)?` <button class="sm ghost" style="min-height:26px;padding:0 8px;font-size:12px;margin-left:8px" data-proj-add="${esc(n)}">+ Add project as one service</button>`:''}</td></tr>`:'')+groups[n].map(row).join('')).join('')}</tbody></table></div>
+      ${canAdd&&c.some(x=>!linked.has(x.name))?`<p class="note">"Add as service" makes a web check for containers with a published web port (linked to the container), and a Docker check for the rest. A compose project becomes one service that is up while all its containers run.</p>`:''}</div>`;
   }else if(d.docker_error)dockHTML=`<div class="dsec"><h3>Docker containers</h3><p class="note">${esc(d.docker_error)}</p></div>`;
   // processes
   const top=d.top||[];
@@ -831,6 +848,32 @@ document.addEventListener('click',async e=>{
   const g=(full.hosts.find(x=>x.id===hid)?.data?.guests||[]).find(x=>String(x.id)===gid);
   if((d.netin||[]).some(v=>v!=null))lineChart(b,{d,label:'Network',fmt:(v,ax)=>v==null?'–':fmtRate(v),series:[{key:'netin',name:'In',color:SERIES[0]},{key:'netout',name:'Out',color:SERIES[1]}],h:130,noTable:true});
   else lineChart(b,{d,label:'Memory',fmt:(v,ax)=>v==null?'–':fmtBytes(v),yMax:g?.maxmem||undefined,series:[{key:'mem',name:'Memory',color:SERIES[1]}],h:130,noTable:true});
+});
+// ---------- services from Docker containers ----------
+const siteOfHost=h=>(full.locations||[]).some(l=>l.kind==='probe'&&l.name===h.location)?(h.id.includes('.')?h.id.slice(0,h.id.indexOf('.')):null):'';
+const WEBPORTS=new Set([80,443,81,3000,3001,5000,5001,5055,7878,8000,8080,8081,8082,8083,8096,8123,8443,8888,8920,8989,9000,9090,9443,9696,2342,6052,5678,8384,32400,10000,19999,61208,8006,8112,9117,5232,4533,3579,8686]);
+const HTTPS=new Set([443,8443,9443,5001,8920]);
+const prettyName=n=>{const m={homeassistant:'Home Assistant',jellyfin:'Jellyfin',vaultwarden:'Vaultwarden',nextcloud:'Nextcloud',portainer:'Portainer',pihole:'Pi-hole',grafana:'Grafana',plex:'Plex',immich:'Immich',paperless:'Paperless',uptime:'Uptime'};
+  const k=n.toLowerCase().replace(/[-_.]?(server|app|web)?[-_.]?\d*$/,'');return m[k]||n.replace(/[-_.]+/g,' ').replace(/\b\w/g,c=>c.toUpperCase());};
+function serviceFromContainer(h,c){
+  const site=siteOfHost(h),hid=site?h.id.slice(site.length+1):h.id,addr=hostAddr(h);
+  const web=(c.ports||[]).find(p=>WEBPORTS.has(p))??((c.ports||[]).length===1&&!new Set([22,53,1883,3306,5432,6379,25565,25577]).has(c.ports[0])?c.ports[0]:null);
+  const base={site,name:prettyName(c.name),host:hid,containers:[c.name],group:c.project?prettyName(c.project):'',alert:true};
+  if(web!=null&&addr)return {...base,check:'http',url:`${HTTPS.has(web)?'https':'http'}://${addr}${web===80||web===443?'':':'+web}`};
+  return {...base,check:'docker'};
+}
+const hostAddr=h=>{const m=(mg?.site_hosts||{});for(const k in m)for(const x of m[k])if((k?k+'.':'')+x.id===h.id&&x.addr)return x.addr;try{return new URL(h.link).hostname;}catch(_){return '';}};
+document.addEventListener('click',async e=>{
+  const a=e.target.closest('[data-con-add],[data-proj-add]');if(!a||openDlg?.kind!=='host')return;
+  const h=full.hosts.find(x=>x.id===openDlg.id);if(!h)return;a.disabled=true;
+  try{
+    mg=await getJSON('api/manage');
+    const site=siteOfHost(h),hid=site?h.id.slice(site.length+1):h.id;
+    const item=a.dataset.conAdd?serviceFromContainer(h,(h.data.containers||[]).find(c=>c.name===a.dataset.conAdd)):{site,name:prettyName(a.dataset.projAdd),host:hid,check:'docker',containers:['compose:'+a.dataset.projAdd],group:'',alert:true};
+    const r=await mgPost({op:'save',kind:'services',id:'',item});
+    a.replaceWith(Object.assign(document.createElement('span'),{className:'chip good',textContent:'Added "'+r.item.name+'"'}));
+    histCache={};setTimeout(refresh,1500);
+  }catch(err){a.disabled=false;a.textContent=err.message;}
 });
 $('#dlgClose').onclick=()=>dlg.close();
 dlg.addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
@@ -960,7 +1003,8 @@ function showForm(kind,key){
   if(kind==='services'){
     fields=`<label>Name<input name="name" maxlength="60" value="${esc(v.name)}" placeholder="Jellyfin" autocomplete="off"></label>
     ${site}
-    <label>How to check it<select name="check">${opt('http','Load a web page (HTTP)',v.check)}${opt('tcp','Connect to a port (TCP)',v.check)}${opt('ping','Ping it',v.check)}${opt('minecraft','Minecraft server (Java, Velocity, Paper…)',v.check)}</select></label>
+    <label>How to check it<select name="check">${opt('http','Load a web page (HTTP)',v.check)}${opt('tcp','Connect to a port (TCP)',v.check)}${opt('ping','Ping it',v.check)}${opt('minecraft','Minecraft server (Java, Velocity, Paper…)',v.check)}${opt('docker','Docker containers are running',v.check)}</select></label>
+    <p class="hint" data-for="docker" style="margin:-6px 0 0">Up while every container you pick runs and none is unhealthy. Pick the host below, then its containers. Needs the agent on that host.</p>
     <label data-for="http">URL<input name="url" value="${esc(v.url)}" placeholder="http://192.168.1.20:8096" inputmode="url" autocomplete="off">
       <span class="hint">Any answer from 200 to 399, or 401/403 (a login page), counts as up.</span></label>
     <div class="two" data-for="tcp minecraft"><label>Address<input name="address" value="${esc(v.address)}" placeholder="192.168.1.1" autocomplete="off"></label><label>Port<input name="port" value="${esc(v.port)}" inputmode="numeric" placeholder="22"></label></div>
@@ -968,7 +1012,9 @@ function showForm(kind,key){
     <label>Public URL<input name="public_url" value="${esc(v.public_url)}" placeholder="https://jellyfin.example.com" inputmode="url" autocomplete="off">
       <span class="hint">Optional. Also checked from ${esc(mg.sites[0].label)}, over the internet, and shown on the same tile. Works with Cloudflare tunnels: when the tunnel is down, this shows as down.</span></label>
     <label>Runs on host<select name="host"></select><span class="hint">Optional. Groups it under that host's name.</span></label>
-    <label data-con hidden>Docker container<select name="container"></select><span class="hint">"Automatic" picks the container that publishes the service's port. Shows its state, CPU and memory on the tile.</span></label>
+    <fieldset data-con hidden style="border:0;padding:0;margin:0;display:grid;gap:6px"><legend style="font-size:14px;color:var(--mute);padding:0;margin-bottom:6px">Docker containers</legend>
+      <div data-conlist style="display:grid;gap:4px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:#150b19"></div>
+      <span class="hint" data-conhint></span></fieldset>
     <label>Group<input name="group" list="mgGroups" maxlength="40" value="${esc(v.group)}" placeholder="Media" autocomplete="off"><datalist id="mgGroups">${groups.map(g=>`<option value="${esc(g)}">`).join('')}</datalist></label>
     <label class="chk"><input type="checkbox" name="alert"${v.alert!==false?' checked':''}>Send an alert when it goes down</label>
     <details data-for="http"${v.keyword||v.expect||v.link?' open':''}><summary>More options</summary><div>
@@ -1002,24 +1048,30 @@ function showForm(kind,key){
     </div></form>`;
   const f=$('#mgBody form');
   const fillCons=()=>{const lab=f.querySelector('[data-con]');if(!lab)return;
-    const site=f.site.value,hid=f.host.value,gid=hid?(site?site+'.'+hid:hid):'';
-    const cons=(full.hosts.find(x=>x.id===gid)?.data?.containers||[]).map(c=>c.name).sort();
-    if(v.container&&!cons.includes(v.container))cons.unshift(v.container);
-    lab.hidden=!cons.length;f.container.innerHTML=opt('','Automatic, by port',v.container||'')+cons.map(n=>opt(n,n,v.container||'')).join('');};
+    const site=f.site.value,hid=f.host.value,gid=hid?(site?site+'.'+hid:hid):'',isDock=f.check.value==='docker';
+    const cons=(full.hosts.find(x=>x.id===gid)?.data?.containers||[]);
+    const picked=new Set(v.containers||(v.container?[v.container]:[]));
+    const projects=[...new Set(cons.map(c=>c.project).filter(Boolean))].sort();
+    const names=cons.map(c=>c.name).sort();for(const p of picked)if(!names.includes(p)&&!p.startsWith('compose:'))names.unshift(p);
+    const box=(val,label,sub)=>`<label class="chk" style="font-size:14px;min-height:30px"><input type="checkbox" name="con" value="${esc(val)}"${picked.has(val)?' checked':''}>${esc(label)}${sub?` <small style="color:var(--mute)">${esc(sub)}</small>`:''}</label>`;
+    lab.hidden=!names.length&&!projects.length&&!isDock;
+    f.querySelector('[data-conlist]').innerHTML=(projects.map(p=>box('compose:'+p,'Whole compose project "'+p+'"',cons.filter(c=>c.project===p).length+' containers')).join('')+names.map(n=>{const c=cons.find(x=>x.name===n);return box(n,n,c?(c.state==='running'?c.image:c.state):'not found');}).join(''))||'<span class="hint">No containers on this host yet. Pick a host whose agent can see Docker.</span>';
+    f.querySelector('[data-conhint]').textContent=isDock?'Pick one or more.':'Optional. Leave all unticked to find the container by the service\'s port.';};
   const fillHosts=()=>{if(!f.host)return;const hs=mg.site_hosts[f.site.value]||[];
     f.host.innerHTML=opt('','None','')+hs.map(h=>opt(h.id,h.name,v.host||'')).join('');if(v.host&&!hs.some(h=>h.id===v.host))f.host.value='';fillCons();};
   const sync=()=>{const t=kind==='services'?f.check.value:f.type.value;
     for(const el of f.querySelectorAll('[data-for]'))el.hidden=!el.dataset.for.split(' ').includes(t);
     if(kind==='services')f.port.placeholder=t==='minecraft'?'25565':'22';
     if(kind==='hosts')f.address.placeholder=t==='ping'?'192.168.1.1':'192.168.1.50';};
-  f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='host'){v.container='';fillCons();}if(e.target.name==='check'||e.target.name==='type')sync();});
+  f.addEventListener('change',e=>{if(e.target.name==='site'){v.host='';fillHosts();}if(e.target.name==='host'){v.container='';fillCons();}if(e.target.name==='check'||e.target.name==='type'){sync();fillCons();}});
   fillHosts();sync();f.name.focus();
   f.addEventListener('submit',async e=>{
     e.preventDefault();
     const item=Object.fromEntries(new FormData(f));
     item.alert=f.alert.checked;if(f.guest_alerts)item.guest_alerts=f.guest_alerts.checked;
     if(kind==='services'&&item.check==='ping')item.address=item.address_ping;
-    delete item.address_ping;
+    delete item.address_ping;delete item.con;
+    if(kind==='services')item.containers=[...f.querySelectorAll('input[name=con]:checked')].map(x=>x.value);
     const btn=f.querySelector('[type=submit]');btn.disabled=true;
     try{
       const res=await mgPost({op:'save',kind,id:r?r.id:'',item});
@@ -1218,7 +1270,12 @@ function setRange(r){range=r;try{localStorage.setItem('homelab-dash-range',r);}c
 for(const g of document.querySelectorAll('.rng'))g.addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(b)setRange(b.dataset.r);});
 for(const b of document.querySelectorAll('.rng button'))b.setAttribute('aria-pressed',b.dataset.r===range);
 
-async function refresh(){try{await loadState();render();}catch(_){}}
+let ticks=0;
+async function refresh(){try{await loadState();render();
+  // keep an open detail page current, about once a minute, without jumping
+  if(openDlg&&++ticks%4===0&&!document.querySelector('#dlgBody tr.exp')&&!document.querySelector('#dlgBody :focus')){
+    const top=dlg.scrollTop;histCache={};await (openDlg.kind==='host'?openHost(openDlg.id,true):openService(openDlg.id,true));dlg.scrollTop=top;}
+}catch(_){}}
 setInterval(refresh,15000);
 
 // ---------- example data (used when no collector answers) ----------
@@ -1245,7 +1302,7 @@ const DEMO=(()=>{
   // per service: Vaultwarden has been down for 14 minutes; Jellyfin had an outage yesterday
   const downNow={vaultwarden:now-14*60},outages={jellyfin:[[now-31*H,now-30.4*H]],truenas:[[now-5.2*86400,now-5.1*86400]],ha:[[now-12*86400,now-11.9*86400]]};
   const isUp=(id,t)=>!(downNow[id]&&t>=downNow[id])&&!(outages[id]||[]).some(([a,b])=>t>=a&&t<b);
-  const svcHist=(id,rng)=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const base=services.find(s=>s[0]===id)[6];const o={range:rng,bucket:b,t:[],up:[],ms:[]};
+  const svcHist=(id,rng)=>{const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const base=(services.find(s=>s[0]===id.replace('public:',''))||[])[6]*(id.startsWith('public:')?2.5:1)||0;const o={range:rng,bucket:b,t:[],up:[],ms:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const u=isUp(id,t)?1:0;const hour=new Date(t*1000).getHours();o.t.push(t);o.up.push(u);const ms=u?+(base*(1+0.25*Math.sin(t/9000)+(hour>18&&hour<23?0.4:0)+rnd()*0.3)).toFixed(1):null;o.ms.push(ms);(o.ms_max??=[]).push(ms==null?null:+(ms*(1.4+rnd()*1.2)).toFixed(1));}return o;};
   const hostHist=(id,rng)=>{const h=hosts.find(x=>x[0]===id);const[span,b]=[RANGE_SPAN[rng],rng==='24h'?300:rng==='7d'?1800:7200];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],disk:[],temp:[],watts:[],online:[],ping:[],rx:[],tx:[],rd:[],wr:[],load:[],iowait:[],swap:[],cpu_max:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const age=(now-t)/86400,day=Math.sin((t/86400)*2*Math.PI-1.4);const m=h[3];o.t.push(t);o.online.push(1);
@@ -1324,7 +1381,10 @@ const DEMO=(()=>{
         Object.assign(data,DEMO_EXTRA[id]||{});
         return{id,name,kind,link,location:'Home',stale:false,online:true,since:now-20*86400,err:'',data,watts:watts==null?null:d.watts[L],ping:kind==='ping'?d.ping[L]:null,checked:now,disk_warn:85,temp_warn:80,has_power:watts!=null};});
       const ha=hs.find(x=>x.id==='ha'),hc=ha.data.containers.find(c=>c.name==='homeassistant');
-      const svHA=sv.find(x=>x.id==='ha');svHA.container={name:hc.name,state:hc.state,status:hc.status,health:hc.health,cpu_pct:hc.cpu_pct,mem:hc.mem,restarts:0,image:hc.image,host:'ha',host_name:ha.name,auto:true};
+      const svHA=sv.find(x=>x.id==='ha');svHA.container={name:hc.name,state:hc.state,status:hc.status,health:hc.health,cpu_pct:hc.cpu_pct,mem:hc.mem,restarts:0,image:hc.image,host:'ha',host_name:ha.name,auto:true};svHA.containers=[svHA.container];
+      const z=ha.data.containers.filter(c=>c.project==='home');sv.push({...sv.find(x=>x.id==='ha'),id:'zigbee',name:'Zigbee and MQTT',check:'docker',target:'compose project home',link:'',ms:null,container:null,public:null,
+        containers:z.map(c=>({name:c.name,state:c.state,status:c.status,health:c.health,cpu_pct:c.cpu_pct,mem:c.mem,restarts:c.restarts,image:c.image,host:'ha',host_name:ha.name})),picked:['compose:home']});
+      const jf=sv.find(x=>x.id==='jellyfin');jf.public={id:'public:jellyfin',url:'https://jellyfin.example.net',up:true,ms:61,err:'',info:{cert_days:62},uptime:jf.uptime};
       const u=cached('ups24h',()=>upsHist('24h'));
       return DEMO_STATE={title:'Homelab',now,interval:60,last_check:now-20,services:sv,hosts:hs,
         locations:[{name:'VPS',kind:'server',last:now-20,ok:true},{name:'Home',kind:'probe',last:now-34,ok:true,interval:60}],

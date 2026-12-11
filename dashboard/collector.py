@@ -170,11 +170,34 @@ def host_addr(h):
     return str(h.get("ping") or "")
 
 
+CONTAINER_RE = re.compile(r"(compose:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,59}")
+
+
+def container_list(s):
+    """A service's containers: `containers = [...]`, or the older single `container`."""
+    raw = s.get("containers")
+    if raw is None:
+        raw = [s["container"]] if s.get("container") else []
+    if isinstance(raw, str):
+        raw = [raw]
+    out = []
+    for c in raw if isinstance(raw, list) else []:
+        c = str(c).strip()
+        if c and CONTAINER_RE.fullmatch(c) and c not in out:
+            out.append(c)
+    return out[:20]
+
+
 def norm_service(s, host_ids):
     if "check" not in s:
-        s["check"] = "http" if s.get("url") else "tcp" if s.get("port") else "ping"
+        s["check"] = "http" if s.get("url") else "tcp" if s.get("port") else "docker" if s.get("containers") else "ping"
     if s["check"] not in CHECK_TYPES:
-        raise ValueError(f"service {s['name']} has an unknown check '{s['check']}' (use http, tcp or ping)")
+        raise ValueError(f"service {s['name']} has an unknown check '{s['check']}' (use http, tcp, ping, minecraft or docker)")
+    s["containers"] = container_list(s)
+    s.pop("container", None)
+    if s["check"] == "docker":
+        if not s.get("host") or not s["containers"]:
+            raise ValueError(f"service {s['name']} is a docker check: it needs host = \"...\" and containers = [\"...\"]")
     if s["check"] == "http" and not s.get("url"):
         raise ValueError(f"service {s['name']} is an http check without a url")
     if s["check"] == "minecraft":
@@ -191,14 +214,15 @@ def norm_service(s, host_ids):
     s.setdefault("alert", True)
     s.setdefault("group", "")
     s["target"] = (s["url"] if s["check"] == "http" else
-                   f"{s['address']}:{s['port']}" if s["check"] in ("tcp", "minecraft") else s["address"])
+                   f"{s['address']}:{s['port']}" if s["check"] in ("tcp", "minecraft") else
+                   ", ".join(c.replace("compose:", "compose project ") for c in s["containers"]) if s["check"] == "docker" else s["address"])
     s.setdefault("link", s["url"] if s["check"] == "http" else "")
     if s.get("public_url"):
         s["public_url"] = _clean_url(s["public_url"], f"public_url of {s['name']}")
     return s
 
 
-CHECK_TYPES = ("http", "tcp", "ping", "minecraft")
+CHECK_TYPES = ("http", "tcp", "ping", "minecraft", "docker")
 
 
 # --------------------------------------------------------------------------
@@ -289,6 +313,8 @@ def clean_item(kind, raw, sites, site_hosts):
             if not re.fullmatch(r"\d{3}(-\d{3})?(\s*,\s*\d{3}(-\d{3})?)*", exp):
                 raise ValueError("OK status codes should look like 200-399,401.")
             out["expect"] = exp.replace(" ", "")
+    elif check == "docker":
+        pass  # checked below, once host and containers are known
     elif check in ("tcp", "ping", "minecraft"):
         addr = str(raw.get("address") or "").strip()
         if not valid_address(addr):
@@ -312,11 +338,19 @@ def clean_item(kind, raw, sites, site_hosts):
         if host not in site_hosts.get(site, {}):
             raise ValueError("That host isn't checked from the same place. Pick another host or none.")
         out["host"] = host
-    container = _clean_text(raw, "container", 60)
-    if container:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", container):
-            raise ValueError("That isn't a Docker container name.")
-        out["container"] = container
+    cons = raw.get("containers")
+    if cons is None and raw.get("container"):
+        cons = [raw.get("container")]
+    if cons is not None:
+        if not isinstance(cons, list) or len(cons) > 20:
+            raise ValueError("Pick up to 20 containers.")
+        for c in cons:
+            if not isinstance(c, str) or not CONTAINER_RE.fullmatch(c.strip()):
+                raise ValueError("That isn't a Docker container name.")
+        if cons:
+            out["containers"] = list(dict.fromkeys(c.strip() for c in cons))
+    if check == "docker" and (not out.get("host") or not out.get("containers")):
+        raise ValueError("A Docker check needs a host and at least one of its containers.")
     out["group"] = _clean_text(raw, "group", 40)
     return out
 
@@ -592,7 +626,47 @@ def check_minecraft(s):
     return True, ms, "", info
 
 
-CHECKS = {"http": check_http, "tcp": check_tcp, "ping": check_ping, "minecraft": check_minecraft}
+def expand_containers(wanted, cons):
+    """Names and compose:project entries -> (container dicts found, names missing)."""
+    found, missing, seen = [], [], set()
+    for w in wanted:
+        if w.startswith("compose:"):
+            hits = [c for c in cons if c.get("project") == w[8:]]
+            if not hits:
+                missing.append(f"compose project {w[8:]}")
+        else:
+            hits = [c for c in cons if c.get("name") == w]
+            if not hits:
+                missing.append(w)
+        for c in hits:
+            if c.get("name") not in seen:
+                seen.add(c.get("name"))
+                found.append(c)
+    return found, missing
+
+
+def check_docker(s, data):
+    """Up when every container of the service runs and none is unhealthy."""
+    if data is None:
+        return False, None, "Host is offline", {}
+    cons = [c for c in data.get("containers") or [] if isinstance(c, dict)]
+    if not cons and data.get("docker_error"):
+        return False, None, str(data["docker_error"])[:200], {}
+    found, missing = expand_containers(s.get("containers") or [], cons)
+    info = {"containers": [{"name": c.get("name"), "state": c.get("state"), "health": c.get("health") or "",
+                            "cpu": c.get("cpu_pct"), "mem": c.get("mem"), "restarts": c.get("restarts")} for c in found]}
+    bad = [c for c in found if c.get("state") != "running" or c.get("health") == "unhealthy"]
+    if missing:
+        return False, None, "Not found: " + ", ".join(missing), info
+    if bad:
+        c = bad[0]
+        why = "unhealthy" if c.get("state") == "running" else str(c.get("status") or c.get("state"))
+        more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
+        return False, None, f"{c.get('name')} is {why}{more}", info
+    return True, None, "", info
+
+
+CHECKS = {"http": check_http, "tcp": check_tcp, "ping": check_ping, "minecraft": check_minecraft, "docker": check_docker}
 
 
 # --------------------------------------------------------------------------
@@ -1199,7 +1273,7 @@ def discover(nets, progress=None):
 # Monitor loop
 # --------------------------------------------------------------------------
 
-SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui", "public_url", "container")
+SVC_META = ("id", "name", "group", "check", "target", "link", "host", "alert", "ui", "public_url", "containers")
 HOST_META = ("id", "name", "kind", "link", "disk_warn", "temp_warn", "drive_temp_warn", "guest_alerts", "alert", "has_power", "ui", "addr")
 UPS_META = ("id", "name")
 KINDS = {"services": SVC_META, "hosts": HOST_META, "ups": UPS_META}
@@ -1730,12 +1804,16 @@ class Monitor:
     # ---- collecting (this machine's own checks) ----
     def collect(self):
         svcs, hosts, upss = self.cfg["services"] + self.public, self.cfg["hosts"], self.cfg["ups"]
-        f_svc = {s["id"]: self.pool.submit(self._safe, CHECKS[s["check"]], s) for s in svcs}
+        f_svc = {s["id"]: self.pool.submit(self._safe, CHECKS[s["check"]], s) for s in svcs if s["check"] != "docker"}
         f_host = {h["id"]: self.pool.submit(self._read_host, h) for h in hosts}
         f_ups = {u["id"]: self.pool.submit(self._safe, read_ups, u) for u in upss}
-        return {"ts": int(time.time()),
-                "services": {i: list(f.result()) for i, f in f_svc.items()},
-                "hosts": {i: list(f.result()) for i, f in f_host.items()},
+        host_res = {i: list(f.result()) for i, f in f_host.items()}
+        res = {i: list(f.result()) for i, f in f_svc.items()}
+        for s in svcs:
+            if s["check"] == "docker":   # judged from the containers the host's agent just reported
+                hr = host_res.get(s.get("host"))
+                res[s["id"]] = list(check_docker(s, hr[0] if hr else None))
+        return {"ts": int(time.time()), "services": res, "hosts": host_res,
                 "ups": {i: f.result() for i, f in f_ups.items()}}
 
     @staticmethod
@@ -2239,7 +2317,7 @@ class Monitor:
         return t, None
 
     def _link_containers(self, out_s, out_h):
-        """Attach the Docker container behind each service: the one picked in the
+        """Attach the Docker containers behind each service: the ones picked in the
         editor, or else the one that publishes the service's port on its host."""
         by_id = {h["id"]: h for h in out_h}
         by_addr = {}
@@ -2249,26 +2327,30 @@ class Monitor:
                 by_addr.setdefault((h["location"], meta["addr"]), h)
         for x in out_s:
             meta = self.items["services"].get(x["id"]) or {}
-            addr, port = self._target_addr(meta)
+            addr, port = self._target_addr(meta) if meta.get("check") != "docker" else ("", None)
             h = by_id.get(x.get("host") or "") or by_addr.get((x["location"], addr))
             if not h:
                 continue
             cons = [c for c in (h["data"].get("containers") or []) if isinstance(c, dict)]
-            want = str(meta.get("container") or "")
-            c = next((c for c in cons if c.get("name") == want), None) if want else None
+            want = container_list(meta)
+            found, missing = expand_containers(want, cons)
             auto = False
-            if not c and not want and port:
+            if not want and port:
                 hits = [c for c in cons if port in (c.get("ports") or [])]
-                c, auto = (hits[0], True) if len(hits) == 1 else (None, False)
-            if c:
-                x["container"] = {"name": c.get("name"), "state": c.get("state"), "status": c.get("status"),
-                                  "health": c.get("health") or "", "cpu_pct": c.get("cpu_pct"), "mem": c.get("mem"),
-                                  "restarts": c.get("restarts"), "image": c.get("image"), "host": h["id"],
-                                  "host_name": h["name"], "auto": auto}
+                found, auto = (hits[:1], True) if len(hits) == 1 else ([], False)
+            out = [{"name": c.get("name"), "state": c.get("state"), "status": c.get("status"),
+                    "health": c.get("health") or "", "cpu_pct": c.get("cpu_pct"), "mem": c.get("mem"),
+                    "restarts": c.get("restarts"), "image": c.get("image"), "project": c.get("project") or "",
+                    "host": h["id"], "host_name": h["name"], "auto": auto} for c in found]
+            out += [{"name": m, "state": "missing", "host": h["id"], "host_name": h["name"], "auto": False} for m in missing]
+            if out:
+                x["containers"] = out
+                x["container"] = out[0]
                 if not x.get("host_name"):
                     x["host_name"] = h["name"]
-            elif want:
-                x["container"] = {"name": want, "state": "missing", "host": h["id"], "host_name": h["name"], "auto": False}
+                if not x.get("host"):
+                    x["host_ref"] = h["id"]
+            x["picked"] = want
 
     def public_state(self):
         """The read-only status page: only what you chose to share, and nothing that
@@ -2447,6 +2529,11 @@ def _clean_info(d):
     for k, n in (("version", 40), ("motd", 120)):
         if isinstance(d.get(k), str):
             out[k] = d[k][:n]
+    if isinstance(d.get("containers"), list):
+        out["containers"] = [{"name": str(c.get("name"))[:60], "state": str(c.get("state") or "")[:20],
+                              "health": str(c.get("health") or "")[:20], "cpu": _num(c.get("cpu")),
+                              "mem": _num(c.get("mem")), "restarts": _num(c.get("restarts"))}
+                             for c in d["containers"][:20] if isinstance(c, dict)]
     return out
 
 
@@ -2505,6 +2592,9 @@ def make_handler(mon, cfg):
             u = urllib.parse.urlparse(self.path)
             if u.path == "/healthz":   # open, so uptime checks work; says nothing about the lab
                 return self._send(200, b"ok", "text/plain")
+            if u.path in ("/favicon.ico", "/favicon.svg"):   # open, so the browser tab gets it before the login
+                with open(os.path.join(web_dir, "favicon.svg"), "rb") as f:
+                    return self._send(200, f.read(), "image/svg+xml")
             # The public status page: open to anyone, shows only what you shared.
             if u.path in ("/status", "/status/"):
                 with open(os.path.join(web_dir, "status.html"), "rb") as f:

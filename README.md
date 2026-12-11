@@ -212,7 +212,13 @@ The new numbers come from the agent, so update it on each machine: `cd /opt/home
 The agent lists the Docker containers on its machine when it can read the Docker socket. It only reads from it. `install.sh` gives the agent access when Docker is installed. Run it with `AGENT_DOCKER=0` to leave Docker out. Access to the Docker socket is as powerful as root, so only do this on machines where that's fine for the agent.
 
 - You get an alert when a running container stops, or its health check turns unhealthy, and again when it recovers. It's covered by the same "Alert when one of its VMs or containers stops" setting as VMs.
-- **Services are linked to their container:** when a service's port is published by exactly one container on its host, the tile shows that container's state, CPU and memory. To pick it yourself, choose the host and then the container in the editor (or set `container = "name"` on a service in config.toml).
+- **Services are linked to their containers:** when a service's port is published by exactly one container on its host, the tile shows that container's state, CPU and memory. To pick them yourself, choose the host and tick one or more containers in the editor, or a whole compose project (`containers = ["name", "compose:project"]` in config.toml).
+- **Docker check:** a service can also be "Docker containers are running": it's up while every container you picked runs and none is unhealthy. Handy for things without a web page, like a database or an MQTT broker, and for a stack of several containers.
+- **Add as service:** in a host's details, each container without a service has "+ Add as service", and each compose project "+ Add project as one service". A container with a published web port becomes a web check linked to it; anything else becomes a Docker check.
+
+## Links
+
+Clicking a service's name opens its public URL while that answers, and the local address when there's no public URL or it's down. The tooltip and the details page say which one it opens.
 
 ## The planner
 
