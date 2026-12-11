@@ -122,7 +122,7 @@ td input,td select{min-height:40px;padding:6px 8px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);padding:12px 18px;border-radius:10px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9;max-width:90vw}
 .toast.on{opacity:1}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(600px,92vw)}
-dialog::backdrop{background:#0009}
+dialog::backdrop{background:#0009;cursor:pointer}
 dialog .acts{margin-top:14px}
 .tpls{display:grid;gap:10px;margin-top:12px}
 .tpls button{text-align:left;height:auto;padding:12px 14px}
@@ -923,6 +923,12 @@ $('#pwrScope').onchange=e=>commit(()=>S.settings.pwrScope=e.target.value);
 
 // templates
 $('#tpls').innerHTML=TEMPLATES.map((t,i)=>`<button data-tpl="${i}"><b>${esc(t.name)}</b><small>${esc(t.d)}</small></button>`).join('');
+// click in the dark area next to a dialog to close it (not while pasted text is waiting to be imported)
+for(const d of document.querySelectorAll('dialog')){let downOut=false;
+  const outside=e=>{if(e.target!==d)return false;const r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;};
+  d.addEventListener('pointerdown',e=>{downOut=outside(e);});
+  d.addEventListener('input',()=>{d.dataset.dirty='1';});d.addEventListener('close',()=>{delete d.dataset.dirty;});
+  d.addEventListener('click',e=>{if(downOut&&outside(e)&&!d.dataset.dirty)d.close();downOut=false;});}
 $('#tplBtn').onclick=()=>$('#tplDlg').showModal();$('#tplClose').onclick=()=>$('#tplDlg').close();
 $('#tpls').addEventListener('click',e=>{const b=e.target.closest('[data-tpl]');if(!b)return;const p=normalize(TEMPLATES[+b.dataset.tpl].f());commit(()=>S=p);sel=null;$('#tplDlg').close();render();toast('Template loaded.');});
 

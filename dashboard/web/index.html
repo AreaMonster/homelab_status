@@ -111,7 +111,10 @@ td{padding:4px 6px;border-bottom:1px solid #2f2234;color:var(--ink)}
 .events time{color:var(--mute);font-size:13px;white-space:nowrap}
 .empty{color:var(--mute)}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(760px,94vw)}
-dialog::backdrop{background:#000a}
+dialog::backdrop{background:#000a;cursor:pointer}
+@keyframes nudge{0%,100%{transform:none}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+form.nudge{animation:nudge .25s 2}
+@media (prefers-reduced-motion:reduce){form.nudge{animation:none}}
 dialog .hd{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
 dialog .bigstrip{height:28px;margin-top:6px}
 .paste textarea{width:100%;min-height:140px;font:13px ui-monospace,monospace;background:#150b19;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px}
@@ -350,6 +353,13 @@ const fmtMs=v=>v==null?'–':v<10?v.toFixed(1)+' ms':Math.round(v)+' ms';
 const fmtPct=(v,d=0)=>v==null?'–':v.toFixed(d)+'%';
 const fmtUp=v=>v==null?'–':v>=99.995?'100%':v>=99?v.toFixed(2)+'%':v.toFixed(1)+'%';
 const fmtGB=b=>b==null?'–':b>=1e12?(b/1e12).toFixed(1)+' TB':b<10e9?(b/1e9).toFixed(1)+' GB':Math.round(b/1e9)+' GB';
+const BACKUP_STALE=3*86400;
+// backup state of one VM/LXC: {last, cls:'ok'|'old'|'none'|'skip', text}
+function guestBackup(d,g){const b=d.backups;if(!b||!(b.jobs?.length||Object.keys(b.latest||{}).length))return null;
+  const l=(b.latest||{})[String(g.id)],cov=!b.jobs?.length||(b.all&&!(b.exclude||[]).includes(g.id))||(b.covered||[]).includes(g.id);
+  if(!l)return {cls:cov?'none':'skip',text:cov?'none yet':'not in a job'};
+  const age=nowS()-l.last;return {last:l.last,cls:age>BACKUP_STALE&&cov?'old':'ok',text:fmtDur(age)+' ago',l};}
+function staleGuests(d){return (d.guests||[]).filter(g=>g.status==='running').map(g=>[g,guestBackup(d,g)]).filter(([,b])=>b&&(b.cls==='old'||b.cls==='none'));}
 const fmtDur=s=>{if(s==null)return '–';s=Math.max(0,s);if(s<90)return Math.round(s)+' s';if(s<5400)return Math.round(s/60)+' min';if(s<172800)return (s/3600).toFixed(s<36000?1:0)+' h';return Math.round(s/86400)+' days';};
 const fmtTime=(ts,withDay)=>new Date(ts*1000).toLocaleString([],withDay?{weekday:'short',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
 const fmtWhen=(ts,span)=>new Date(ts*1000).toLocaleString([],span>86400*2?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{weekday:'short',hour:'2-digit',minute:'2-digit'});
@@ -662,7 +672,18 @@ async function detail(type,id){
   histCache[k]={at:Date.now(),d};return d;
 }
 const dlg=$('#svcDlg');
-function openDialog(){dlg.classList.add('wide');if(!dlg.open)dlg.showModal();}
+let pushedDlg=false;
+// window.history (the page has its own history() for chart data); a sandboxed preview may refuse it
+const H={pushState:(...a)=>{try{window.history.pushState(...a);return true;}catch(_){return false;}},replaceState:(...a)=>{try{window.history.replaceState(...a);}catch(_){}},back:()=>{try{window.history.back();}catch(_){}}};
+function openDialog(){dlg.classList.add('wide');
+  // each details page gets its own address: Back closes it, and a reload or a shared link opens it again
+  const h='#'+openDlg.kind+'='+encodeURIComponent(openDlg.id);
+  if(location.hash!==h){if(dlg.open||pushedDlg)H.replaceState({dlg:1},'',h);else pushedDlg=H.pushState({dlg:1},'',h);}
+  if(!dlg.open)dlg.showModal();}
+window.addEventListener('popstate',()=>{if(!/^#(host|service)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
+function openFromHash(){const m=/^#(host|service)=(.+)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
+  if(openDlg&&openDlg.kind===m[1]&&openDlg.id===id)return;
+  if(m[1]==='host'?full.hosts.some(x=>x.id===id):full.services.some(x=>x.id===id))(m[1]==='host'?openHost:openService)(id);}
 const kpi=(v,label,bad)=>`<div class="kpi ${bad?'bad':''}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`;
 const upBad=v=>v!=null&&v<99;
 function dailyHTML(days){
@@ -782,11 +803,18 @@ async function openHost(id,quiet){
   </div></div>`:'';
   // Proxmox guests
   const g=d.guests||[];
-  const guestsHTML=g.length?`<div class="dsec"><h3>VMs and containers <small>${g.filter(x=>x.status==='running').length} of ${g.length} running · click a row for its charts</small></h3><div class="dtbl"><table>${th([['ID',1],['Name'],['Type'],['CPU',1],['Memory',1],['Disk',1],['Network',1],['Up for',1]])}<tbody>${
+  const guestsHTML=g.length?`<div class="dsec"><h3>VMs and containers <small>${g.filter(x=>x.status==='running').length} of ${g.length} running · click a row for its charts</small></h3><div class="dtbl"><table>${th([['ID',1],['Name'],['Type'],['CPU',1],['Memory',1],['Disk',1],['Network',1],['Up for',1]].concat(d.backups?[['Last backup',1]]:[]))}<tbody>${
     [...g].sort((a,b)=>(b.status==='running')-(a.status==='running')||a.id-b.id).map(x=>{const on=x.status==='running',mp=x.maxmem?100*x.mem/x.maxmem:null,dp=x.maxdisk&&x.disk?100*x.disk/x.maxdisk:null;
-      return `<tr class="click ${on?'':'off'}" data-guest="${esc(x.id)}" data-v="${esc([x.id,x.name||'',x.type,on?x.cpu_pct:'',on?x.mem:'',x.disk||'',on?(x.net_in||0)+(x.net_out||0):'',on?x.uptime_s:''].join('|'))}"><td class="n">${on?ICON.up:ICON.unk} ${esc(x.id)}</td><td>${esc(x.name||'')}${x.tags?` <small>${esc(x.tags.replace(/;/g,', '))}</small>`:''}</td><td>${x.type==='ct'?'LXC':'VM'}${x.cpus?` <small>${esc(x.cpus)} cores</small>`:''}</td>
+      return `<tr class="click ${on?'':'off'}" data-guest="${esc(x.id)}" data-v="${esc([x.id,x.name||'',x.type,on?x.cpu_pct:'',on?x.mem:'',x.disk||'',on?(x.net_in||0)+(x.net_out||0):'',on?x.uptime_s:'',d.backups?(guestBackup(d,x)?.last||0):''].join('|'))}"><td class="n">${on?ICON.up:ICON.unk} ${esc(x.id)}</td><td>${esc(x.name||'')}${x.tags?` <small>${esc(x.tags.replace(/;/g,', '))}</small>`:''}</td><td>${x.type==='ct'?'LXC':'VM'}${x.cpus?` <small>${esc(x.cpus)} cores</small>`:''}</td>
         <td class="n">${on?mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1)):esc(x.status)}</td><td class="n">${on&&x.maxmem?mini(mp,95)+esc(fmtBytes(x.mem))+' <small>of '+esc(fmtBytes(x.maxmem))+'</small>':''}</td>
-        <td class="n">${dp!=null?esc(fmtPct(dp))+' <small>of '+esc(fmtBytes(x.maxdisk))+'</small>':x.maxdisk?'<small>'+esc(fmtBytes(x.maxdisk))+'</small>':''}</td><td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n">${on&&x.uptime_s?esc(fmtDur(x.uptime_s)):''}</td></tr>`;}).join('')}</tbody></table></div></div>`:'';
+        <td class="n">${dp!=null?esc(fmtPct(dp))+' <small>of '+esc(fmtBytes(x.maxdisk))+'</small>':x.maxdisk?'<small>'+esc(fmtBytes(x.maxdisk))+'</small>':''}</td><td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n">${on&&x.uptime_s?esc(fmtDur(x.uptime_s)):''}</td>${d.backups?(()=>{const b=guestBackup(d,x);if(!b)return '<td></td>';
+          const col=b.cls==='ok'?'':b.cls==='skip'?'color:var(--mute)':on?'color:var(--warn)':'';
+          return `<td class="n" style="${col}" title="${esc(b.l?`${b.l.count||1} backup${(b.l.count||1)>1?'s':''} kept · newest on ${b.l.storage}${b.l.size?' · '+fmtBytes(b.l.size):''}${b.l.verified?' · verified '+b.l.verified:''}`:'')}">${esc(b.text)}</td>`;})():''}</tr>`;}).join('')}</tbody></table></div></div>`:'';
+  const B=d.backups,lastRun=(B?.runs||[]).slice().sort((a,b)=>b.end-a.end)[0],stale=B?staleGuests(d):[];
+  const backHTML=B?`<div class="dsec"><h3>Backups <small>${B.jobs?.length?`${B.jobs.length} job${B.jobs.length>1?'s':''}: ${esc(B.jobs.map(j=>j.schedule+(j.storage?' to '+j.storage:'')).join(', '))}`:'no backup job set up'}</small></h3>
+    ${lastRun?`<p class="note" style="${lastRun.ok?'':'color:var(--crit)'}">${(lastRun.ok?ICON.up:ICON.down).replace('aria-hidden','style="width:14px;height:14px;vertical-align:-2px" aria-hidden')} Last backup run ${lastRun.ok?'finished OK':'failed: '+esc(lastRun.status)} · ${esc(fmtTime(lastRun.end,true))}, took ${esc(fmtDur(lastRun.end-lastRun.start))}</p>`:''}
+    ${stale.length?`<p class="note" style="color:var(--warn)">No backup in over ${BACKUP_STALE/86400} days: ${stale.map(([g,b])=>`<b>${esc(g.name||g.id)}</b> <small>(${esc(b.text)})</small>`).join(', ')}</p>`:B.jobs?.length||Object.keys(B.latest||{}).length?`<p class="note">Every running VM and container has a backup from the last ${BACKUP_STALE/86400} days.</p>`:''}
+    ${(B.errors||[]).length?`<p class="note">Couldn't read: ${esc(B.errors.join('; '))}</p>`:''}</div>`:'';
   // Docker
   const c=d.containers||[];
   let dockHTML='';
@@ -826,7 +854,7 @@ async function openHost(id,quiet){
     </div>
     ${liveHTML}${updHTML}${svcHTML}
     <div class="dsec"><h3>History <small>${esc(rangeName())} · hover or use arrow keys for exact values</small></h3><div class="grid2" id="dCharts"></div></div>
-    ${disksHTML}${guestsHTML}${dockHTML}${procHTML}${healthHTML}
+    ${disksHTML}${guestsHTML}${backHTML}${dockHTML}${procHTML}${healthHTML}
     <div class="dsec"><h3>Last 30 days <small>share of checks it answered, one bar per day</small></h3>${dailyHTML(D.daily)}</div>
     <div class="grid2"><div class="dsec"><h3>Outages</h3>${incidentsHTML(D.incidents,h.name)}</div><div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div></div>`;
   const pctF=(v,a)=>v==null?'–':a?v+'%':v.toFixed(1)+'%',rateF=(v,a)=>v==null?'–':fmtRate(v).replace(/\.0 /,' '),ioF=(v,a)=>v==null?'–':fmtIO(v).replace(/\.0 /,' ');
@@ -849,7 +877,7 @@ async function openHost(id,quiet){
 document.addEventListener('click',async e=>{
   const tr=e.target.closest('tr[data-guest]');if(!tr||e.target.closest('a,button'))return;
   const next=tr.nextElementSibling;if(next&&next.classList.contains('exp')){next.remove();return;}
-  const hid=openDlg?.id,gid=tr.dataset.guest,ex=document.createElement('tr');ex.className='exp';ex.innerHTML=`<td colspan="8"><div class="grid2"><div class="chart"></div><div class="chart"></div></div></td>`;tr.after(ex);
+  const hid=openDlg?.id,gid=tr.dataset.guest,ex=document.createElement('tr');ex.className='exp';ex.innerHTML=`<td colspan="9"><div class="grid2"><div class="chart"></div><div class="chart"></div></div></td>`;tr.after(ex);
   let d;try{d=await history('guest',hid+'|'+gid);}catch(_){ex.firstElementChild.innerHTML='<p class="err">Could not load its history.</p>';return;}
   const [a,b]=ex.querySelectorAll('.chart');
   if(!(d.t||[]).length){ex.firstElementChild.innerHTML='<p class="empty" style="font-size:14px">No history for it yet. It builds up while it runs.</p>';return;}
@@ -886,7 +914,23 @@ document.addEventListener('click',async e=>{
   }catch(err){a.disabled=false;a.textContent=err.message;}
 });
 $('#dlgClose').onclick=()=>dlg.close();
-dlg.addEventListener('close',()=>{openDlg=null;$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
+// Click in the dark area next to a dialog to close it. A press that starts inside (selecting text,
+// dragging) and ends outside doesn't count. The editor stays open while a form has unsaved changes.
+for(const d of document.querySelectorAll('dialog')){
+  let downOut=false;
+  const outside=e=>{if(e.target!==d)return false;const r=d.getBoundingClientRect();
+    return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;};
+  d.addEventListener('pointerdown',e=>{downOut=outside(e);});
+  d.addEventListener('click',e=>{if(!downOut||!outside(e))return;downOut=false;
+    if(d.dataset.dirty){const f=d.querySelector('form');f?.classList.remove('nudge');void f?.offsetWidth;f?.classList.add('nudge');
+      const n=d.querySelector('.formerr');if(n)n.textContent='You have unsaved changes: save them, or use Back or Close to drop them.';return;}
+    d.close();});
+  d.addEventListener('input',()=>{if(d.querySelector('form'))d.dataset.dirty='1';});
+  d.addEventListener('close',()=>{delete d.dataset.dirty;});
+}
+new MutationObserver(()=>{delete $('#mgDlg').dataset.dirty;}).observe($('#mgBody'),{childList:true});
+dlg.addEventListener('close',()=>{openDlg=null;
+  if(/^#(host|service)=/.test(location.hash)){if(pushedDlg){pushedDlg=false;H.back();}else H.replaceState(null,'',location.pathname+location.search);}$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-hist]');if(b){e.preventDefault();openService(b.dataset.hist);return;}
   const hb=e.target.closest('[data-host]');if(hb&&hb.dataset.host){e.preventDefault();openHost(hb.dataset.host);}
@@ -907,6 +951,8 @@ function renderAttn(){
     for(const k of (d.disks||[]).filter(k=>!k.alloc&&k.pct>=h.disk_warn))rows.push({c:'w',x:h,sub:`${k.mount} is ${Math.round(k.pct)}% full`});
     if(d.temp_c!=null&&d.temp_c>=h.temp_warn)rows.push({c:'w',x:h,sub:`CPU at ${Math.round(d.temp_c)} °C`});
     for(const it of (d.health||[]).filter(i=>i.ok===false))rows.push({c:'w',x:h,sub:`${it.name}: ${it.detail||'needs a look'}`});
+    {const lr=(d.backups?.runs||[]).slice().sort((a,b)=>b.end-a.end)[0];if(lr&&!lr.ok)rows.push({c:'w',x:h,sub:`Last backup run failed: ${lr.status}`});
+     const sg=d.backups?staleGuests(d):[];if(sg.length)rows.push({c:'w',x:h,sub:`No backup in over ${BACKUP_STALE/86400} days: ${sg.map(([g])=>g.name||g.id).slice(0,4).join(', ')}${sg.length>4?` and ${sg.length-4} more`:''}`});}
     if(d.updates?.reboot)rows.push({c:'w',x:h,sub:`Needs a reboot: ${d.updates.reboot_why||'updates installed'}`});
     if(d.updates?.security)rows.push({c:'w',x:h,sub:`${d.updates.security} security update${d.updates.security>1?'s':''} waiting${d.updates.packages>d.updates.security?`, ${d.updates.packages} updates in all`:''}`});}
   $('#attnSec').hidden=!rows.length;
@@ -1361,6 +1407,10 @@ const DEMO=(()=>{
     ha:{profile:'vm',virt:'kvm'}};
   for(const k in COMMON)DEMO_EXTRA[k]={...(DEMO_EXTRA[k]||{}),...COMMON[k]};
   DEMO_EXTRA.pve1.updates={packages:14,security:3,names:['pve-manager','proxmox-kernel-6.8','openssl','libssl3','qemu-server','zfsutils-linux'],reboot:true,reboot_why:'Kernel 6.8.12-5-pve is installed, 6.8.12-4-pve is running',lists_age_h:5};
+  {const t3=now-((now-2*3600)%86400);const L=(id,ago,size,st)=>[String(id),{last:t3-ago*86400,size:size*1e9,storage:st||'pbs',count:7,verified:'ok'}];
+   DEMO_EXTRA.pve1.backups={jobs:[{id:'backup-daily',schedule:'03:00',storage:'pbs'}],all:true,exclude:[102,113],covered:[],
+     latest:Object.fromEntries([L(100,0,38),L(101,0,21),L(110,0,1.2),L(111,0,0.8),L(112,5,6.4)]),
+     runs:[{start:t3,end:t3+1260,ok:true,status:'OK'},{start:t3-86400,end:t3-86400+1190,ok:true,status:'OK'}],errors:[]};}
   DEMO_EXTRA.ha.updates={packages:6,security:0,names:['docker-ce','containerd.io','curl'],reboot:false,lists_age_h:20};
   DEMO_EXTRA.ha.containers[0].update=true;DEMO_EXTRA.ha.containers[2].update=true;
   const pveG=DEMO_EXTRA.pve1.guests;pveG.forEach(g=>{if(g.status==='running'){g.uptime_s=(3+g.id%9)*86400;g.net_in=Math.round(rnd()*3e5);g.net_out=Math.round(rnd()*1e5);g.cpus=g.type==='vm'?4:2;}g.maxdisk=(g.type==='vm'?64:8)*1e9;g.disk=g.type==='ct'?g.maxdisk*(0.2+rnd()*0.5):null;});
@@ -1422,7 +1472,7 @@ const DEMO=(()=>{
 })();
 
 if(new URLSearchParams(location.search).has('demo')){demo=true;$('#demo').classList.add('on');}
-refresh();
+refresh().then(openFromHash);
 }
 </script>
 </body>

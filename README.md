@@ -241,7 +241,18 @@ Every 6 hours each agent counts the package updates waiting (apt, which covers P
 
 These show on the host card, in the host's details and under "Needs attention" (reboots and security updates), and the weekly Discord report lists them per host. The counts use the package lists from the machine's last `apt update`; most systems refresh them daily on their own.
 
+## Proxmox backups
+
+The proxmox agent reads the backups on the node's backup storages (local, NFS, Proxmox Backup Server…) every 30 minutes, plus your backup jobs and how the last runs went. It only reads.
+
+- The VMs and containers table gets a **Last backup** column, and the node's details a **Backups** section.
+- **Needs attention** lists running VMs and containers that a job covers but that have no backup from the last 3 days, and a failed last run.
+- You get a Discord alert when a backup run fails, and again when one works.
+- The weekly report lists VMs and containers whose backups are old.
+
 ## Links
+
+Each details page has its own address (`#host=pve`, `#service=...`), so the browser's Back button closes it, a reload keeps it open, and you can bookmark it. Click next to any dialog to close it; the editor stays open while a form has unsaved changes.
 
 Clicking a service's name opens its public URL while that answers, and the local address when there's no public URL or it's down. The tooltip and the details page say which one it opens.
 

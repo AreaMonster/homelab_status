@@ -687,6 +687,61 @@ def proxmox_scan():
             "version": out.strip().split("/")[1] if rc == 0 and "/" in out else ""}
 
 
+def _pvesh(path, *args, timeout=30):
+    rc, out = _run(["pvesh", "get", path, *args, "--output-format", "json"], timeout=timeout)
+    if rc != 0:
+        raise RuntimeError(f"pvesh {path} failed")
+    return json.loads(out)
+
+
+def backup_scan():
+    """Newest backup of each VM/LXC on this node's backup storages, the backup jobs, and how the
+    latest backup runs went. Read only."""
+    node = socket.gethostname().split(".")[0]
+    latest, errors = {}, []
+    for st in _pvesh(f"/nodes/{node}/storage", "--content", "backup"):
+        if not st.get("active") or not st.get("enabled", 1):
+            continue
+        name = st.get("storage")
+        try:
+            for b in _pvesh(f"/nodes/{node}/storage/{name}/content", "--content", "backup", timeout=60):
+                vid, ts = b.get("vmid"), int(b.get("ctime") or 0)
+                if vid is None or not ts:
+                    continue
+                vid = int(vid)
+                cur = latest.get(vid)
+                if not cur or ts > cur["last"]:
+                    latest[vid] = {"last": ts, "size": b.get("size"), "storage": name,
+                                   "verified": (b.get("verification") or {}).get("state")}
+                latest[vid]["count"] = (cur or {}).get("count", 0) + 1
+        except (RuntimeError, ValueError) as e:
+            errors.append(f"{name}: {e}")
+    jobs, covered, all_guests, exclude = [], set(), False, set()
+    try:
+        for j in _pvesh("/cluster/backup"):
+            if not j.get("enabled", 1):
+                continue
+            jobs.append({"id": str(j.get("id") or "")[:40], "schedule": str(j.get("schedule") or j.get("starttime") or "")[:60],
+                         "storage": str(j.get("storage") or "")[:40]})
+            if j.get("all"):
+                all_guests = True
+                exclude |= {int(x) for x in str(j.get("exclude") or "").replace(" ", "").split(",") if x.isdigit()}
+            covered |= {int(x) for x in str(j.get("vmid") or "").replace(" ", "").split(",") if x.isdigit()}
+    except (RuntimeError, ValueError):
+        pass
+    runs = []
+    try:
+        for t in _pvesh(f"/nodes/{node}/tasks", "--typefilter", "vzdump", "--limit", "10"):
+            if t.get("endtime"):
+                runs.append({"start": int(t.get("starttime") or 0), "end": int(t["endtime"]),
+                             "ok": t.get("status") == "OK", "status": str(t.get("status") or "")[:120],
+                             "vmid": str(t.get("id") or "")[:20]})
+    except (RuntimeError, ValueError):
+        pass
+    return {"latest": {str(k): v for k, v in latest.items()}, "jobs": jobs, "all": all_guests,
+            "covered": sorted(covered), "exclude": sorted(exclude), "runs": runs[:10], "errors": errors[:5]}
+
+
 class Extras:
     """The profile-specific parts of a snapshot, refreshed in the background."""
 
@@ -694,10 +749,11 @@ class Extras:
         self.profile = profile
         self.smart = Background(smart_scan, 600) if profile in ("baremetal", "proxmox") else None
         self.pve = Background(proxmox_scan, 20) if profile == "proxmox" else None
+        self.backups = Background(backup_scan, 1800) if profile == "proxmox" else None
         self.docker = Background(docker_scan, 20)
         self.updates = Background(updates_scan, 6 * 3600)
         self.images = Background(image_updates_scan, 6 * 3600)
-        for t in (self.smart, self.pve, self.docker, self.updates, self.images):
+        for t in (self.smart, self.pve, self.backups, self.docker, self.updates, self.images):
             if t:
                 t.start()
 
@@ -719,6 +775,8 @@ class Extras:
                 data["disks"] = data.get("disks", []) + v["storage"]
                 data["pve_version"] = v["version"]
                 health += v["health"]
+            if self.backups and isinstance(self.backups.value, dict) and "error" not in self.backups.value:
+                data["backups"] = self.backups.value
         dk = self.docker.value
         if isinstance(dk, dict):
             if "error" in dk:

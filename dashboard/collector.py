@@ -729,6 +729,28 @@ class Pterodactyl:
         return {"panel": self.link, "servers": out}
 
 
+BACKUP_STALE_DAYS = 3
+
+
+def stale_backups(data, now):
+    """Running VMs/LXCs that a backup job covers but whose newest backup is old or missing."""
+    b = data.get("backups") if isinstance(data.get("backups"), dict) else None
+    if not b or not (b.get("jobs") or b.get("latest")):
+        return []
+    latest, out = b.get("latest") or {}, []
+    covered, excl = set(b.get("covered") or []), set(b.get("exclude") or [])
+    for g in data.get("guests") or []:
+        if not isinstance(g, dict) or g.get("status") != "running":
+            continue
+        gid = g.get("id")
+        if b.get("jobs") and not ((b.get("all") and gid not in excl) or gid in covered):
+            continue
+        last = _num((latest.get(str(gid)) or {}).get("last"))
+        if not last or now - last > BACKUP_STALE_DAYS * 86400:
+            out.append((g, last))
+    return out
+
+
 def _clean_ptero(d):
     if not isinstance(d, dict):
         return None
@@ -1868,6 +1890,18 @@ class Monitor:
                 bits.append(f"{len(imgs)} container image{'s' if len(imgs) > 1 else ''} to update ({', '.join(map(str, imgs[:3]))}{'…' if len(imgs) > 3 else ''})")
             if bits:
                 upd.append((-(_num(u.get("security")) or 0), f"• {m['name']}: " + ", ".join(bits)))
+        bak = []
+        for hid, st in self.host.items():
+            m = self.items["hosts"].get(hid)
+            if not m or not st.get("online"):
+                continue
+            old = stale_backups(st.get("data") or {}, time.time())
+            if old:
+                names = [f"{g.get('name') or g.get('id')}" for g, _ in old]
+                bak.append(f"• {m['name']}: no backup in {BACKUP_STALE_DAYS}+ days for {', '.join(names[:5])}{'…' if len(names) > 5 else ''}")
+        if bak:
+            lines.append("**Backups:**")
+            lines += bak[:6]
         if upd:
             lines.append("**Updates:**")
             lines += [x for _, x in sorted(upd)][:8]
@@ -2339,6 +2373,7 @@ class Monitor:
                        ("critical", f"🔴 {name}: {item['name']} {str(item.get('detail') or 'has a problem').lower()}",
                         "Check it soon. A failing drive or degraded pool can lose data."),
                        (f"✅ {name}: {item['name']} is healthy again", str(item.get("detail") or "")), hid)
+        self._backup_state(h, data)
         if h.get("guest_alerts", True):
             for g in data.get("guests", []) or []:
                 if not isinstance(g, dict) or g.get("id") is None:
@@ -2370,6 +2405,18 @@ class Monitor:
                 self._flag(hkey, c.get("health") == "unhealthy" and cur == "running",
                            ("warning", f"🟠 {name}: {shown} is unhealthy", "Its health check is failing. " + str(c.get("status") or "")),
                            (f"✅ {name}: {shown} is healthy again", str(c.get("status") or "")), hid)
+
+    def _backup_state(self, h, data):
+        b = data.get("backups") if isinstance(data.get("backups"), dict) else None
+        runs = [r for r in (b or {}).get("runs") or [] if isinstance(r, dict) and _num(r.get("end"))]
+        if not runs:
+            return
+        last = max(runs, key=lambda r: r["end"])
+        name = self._label(h)
+        self._flag(("backup", h["id"]), not last.get("ok"),
+                   ("warning", f"🟠 {name}: the last backup run failed", f"Proxmox says: {str(last.get('status') or 'error')[:150]}. "
+                    "Open Datacenter → Backup or the task log for details."),
+                   (f"✅ {name}: backups are working again", "The latest backup run finished OK."), h["id"])
 
     def _ups_state(self, u, now, res):
         st = self.ups.setdefault(u["id"], {})
