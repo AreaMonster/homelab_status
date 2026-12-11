@@ -1351,6 +1351,8 @@ def main():
             hint = {
                 50007: "Discord won't let the bot DM you. Add the bot to a server you're in, and in that server's "
                        "Privacy Settings allow direct messages from server members.",
+                50278: "You and the bot don't share a server. Invite the bot to a server you're in "
+                       "(Developer Portal > OAuth2 > URL Generator > bot), then run this again.",
                 10013: "No Discord user has that ID. Copy it again: Developer Mode on, right-click your name, Copy User ID.",
                 50035: "discord_user_id isn't a valid ID. It should be a long number like 123456789012345678.",
                 50001: "The bot is missing access.",
