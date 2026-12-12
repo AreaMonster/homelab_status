@@ -23,7 +23,6 @@ import argparse
 import base64
 import hashlib
 import hmac
-import http.cookies
 import ipaddress
 import json
 import os
@@ -48,7 +47,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.12"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.13"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -4506,13 +4505,14 @@ def make_handler(mon, cfg):
             self.wfile.write(body)
 
         def _cookie(self):
-            c = http.cookies.SimpleCookie()
-            try:
-                c.load(self.headers.get("Cookie", ""))
-            except http.cookies.CookieError:
-                return ""
-            m = c.get("hd_session")
-            return m.value if m else ""
+            # read it by hand: Python's cookie parser drops every cookie after one it doesn't like,
+            # and other apps on the same domain (a panel, analytics) can set such cookies
+            for h in self.headers.get_all("Cookie") or []:
+                for part in h.split(";"):
+                    k, _, v = part.strip().partition("=")
+                    if k == "hd_session" and v:
+                        return v.strip().strip('"')
+            return ""
 
         def _login_page(self, code=200, nxt="./", err=""):
             with open(os.path.join(web_dir, "login.html"), encoding="utf-8") as f:
@@ -4553,6 +4553,7 @@ def make_handler(mon, cfg):
             secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "") == "https" else ""
             cookie = (f"hd_session={make_session(90 if remember else 1)}; Path=/; HttpOnly; SameSite=Lax{secure}"
                       + ("; Max-Age=7776000" if remember else ""))
+            log(f"logged in on the login page from {who}")
             self._send(303, b"", "text/plain", {"Location": nxt, "Set-Cookie": cookie})
 
         def _authed(self, page=False):
