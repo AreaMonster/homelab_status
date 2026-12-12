@@ -264,6 +264,21 @@ Settings go under `[internet]` in config.toml, all optional:
 # latency_warn = 150
 ```
 
+## Solar panels (Fronius)
+
+The probe at home can read a Fronius inverter (GEN24, Tauro, or a Symo/Primo with a Datamanager) through its local Solar API. It only reads, needs no account or key, and doesn't use the cloud.
+
+1. On a GEN24 or Tauro, turn the API on first: open the inverter's web page (its IP in a browser), log in, go to **Communication > Solar API** and switch it on. Older Datamanager models have it on already.
+2. Add this to the probe's config.toml and restart it with `docker compose restart`:
+
+```toml
+[solar]
+url = "http://192.168.1.50"     # the inverter's local address
+# name = "Fronius GEN24"        # what the page calls it
+```
+
+The page gets a **Solar** card: what the panels produce now, what the house uses, what goes to or comes from the grid, today's energy, and how much of your lab's power the sun covers. The details page adds charts for 1 hour to 30 days, energy per day for the last 30 days, and how much of your solar you use yourself. House use and the grid need a Fronius Smart Meter; without one you see production only. The bot has `/solar`, and the weekly report lists the week's energy and best day. If the inverter stops answering for 10 minutes you get an alert. Solar history is kept for a year.
+
 ## Early warnings
 
 Once an hour the server looks at the trends, to warn you before something breaks:
@@ -370,6 +385,7 @@ The dashboard server stays connected to Discord, so the bot answers right away, 
 - `/containers`: Docker containers on every host (or one), stopped and unhealthy ones first
 - `/vms`: Proxmox VMs and LXCs
 - `/backups`: last backup run and VMs without a recent backup
+- `/solar`: solar power now, today's energy, buying or selling to the grid
 - `/internet`: your home internet: latency, packet loss, last speed test, public IP and outages, with a **Speed test** button
 - `/alerts`: the last alerts
 - `/mute`: pause alerts. Start typing a host or service name and pick it, or pick "Everything", then choose how long (1 hour if you leave it out). A muted host also mutes the services on it.
@@ -404,7 +420,7 @@ After you edit config.toml, restart the container with `docker compose restart`.
 ## API
 
 - `GET /api/state` returns the live status of everything, plus 24 hours of hourly uptime per service and recent alerts.
-- `GET /api/history?type=service|host|ups|inet&id=<id>&range=1h|24h|7d|30d` returns the time series behind the charts.
+- `GET /api/history?type=service|host|ups|inet|solar&id=<id>&range=1h|24h|7d|30d` returns the time series behind the charts.
 - `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`. The reply carries the probe's hosts and services from the page when they've changed.
 - `GET /api/manage` and `POST /api/manage` back the editor and the network scan. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
 - `GET /api/plan` and `POST /api/plan` load and save the planner's plan (`{base, plan}`; a save based on an older copy gets 409). Same rules as the editor.

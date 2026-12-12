@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.5"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.6"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -143,6 +143,15 @@ def load_config(path):
         pt["url"] = _clean_url(pt["url"], "Pterodactyl panel url").rstrip("/")
         if pt.get("link"):
             pt["link"] = _clean_url(pt["link"], "Pterodactyl link").rstrip("/")
+    sol = cfg.get("solar")
+    if sol is not None:
+        if not sol.get("url"):
+            raise SystemExit('config: [solar] needs url, the inverter\'s local address, like "http://192.168.1.50"')
+        sol["url"] = _clean_url(sol["url"], "Solar inverter url").rstrip("/")
+        sol.setdefault("type", "fronius")
+        sol.setdefault("name", "Solar")
+        if sol["type"] != "fronius":
+            raise SystemExit('config: [solar] type can only be "fronius" for now')
     net = cfg.setdefault("internet", {})
     net.setdefault("enabled", "auto")      # auto: on for a probe, and for a server without probes (it is the home)
     net.setdefault("loss_warn", 10)        # % packet loss, averaged over 5 checks
@@ -447,6 +456,8 @@ CREATE TABLE IF NOT EXISTS diskuse (ts INTEGER, hid TEXT, mount TEXT, used REAL,
 CREATE INDEX IF NOT EXISTS diskuse_hid_ts ON diskuse (hid, ts);
 CREATE TABLE IF NOT EXISTS inet (ts INTEGER, site TEXT, ms REAL, loss REAL, jitter REAL);
 CREATE INDEX IF NOT EXISTS inet_site_ts ON inet (site, ts);
+CREATE TABLE IF NOT EXISTS solar (ts INTEGER, site TEXT, pv REAL, grid REAL, load REAL);
+CREATE INDEX IF NOT EXISTS solar_site_ts ON solar (site, ts);
 CREATE TABLE IF NOT EXISTS speed (ts INTEGER, site TEXT, down REAL, up REAL, ms REAL, err TEXT);
 CREATE INDEX IF NOT EXISTS speed_site_ts ON speed (site, ts);
 """
@@ -495,6 +506,8 @@ class Store:
             for t in ("checks", "metrics", "ups", "events", "guests", "diskuse", "inet"):
                 c.execute(f"DELETE FROM {t} WHERE ts < ?", (cut,))
             c.execute("DELETE FROM speed WHERE ts < ?", (int(time.time()) - max(days, 365) * 86400,))  # tiny, kept a year
+            # solar: a year, so you can compare months; about 50 MB at a 60 s interval
+            c.execute("DELETE FROM solar WHERE ts < ?", (int(time.time()) - max(days, 366) * 86400,))
             c.commit()
 
 
@@ -631,6 +644,31 @@ def check_ping(s):
 # --------------------------------------------------------------------------
 # Internet connection (measured at home, by a probe or a server with local hosts)
 # --------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------
+# Solar: a Fronius inverter's local Solar API (read only, no cloud, no key)
+# --------------------------------------------------------------------------
+
+def read_fronius(url, timeout=6):
+    """Power now (W) and energy (Wh) from GetPowerFlowRealtimeData. grid > 0 means buying from the grid."""
+    try:
+        _, body = http_get(url.rstrip("/") + "/solar_api/v1/GetPowerFlowRealtimeData.fcgi", timeout)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError("The inverter has no Solar API at this address. On a GEN24, turn it on in the inverter's "
+                             "web page under Communication > Solar API.") from None
+        raise
+    try:
+        site = json.loads(body)["Body"]["Data"]["Site"]
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("The inverter answered, but not with Solar API data. Check the address.") from None
+    n = lambda k: _num(site.get(k))  # noqa: E731
+    load = n("P_Load")
+    return {"pv": max(0.0, n("P_PV") or 0.0), "grid": n("P_Grid"), "load": None if load is None else abs(load),
+            "akku": n("P_Akku"), "e_day": n("E_Day"), "e_year": n("E_Year"), "e_total": n("E_Total"),
+            "autonomy": n("rel_Autonomy"), "selfcons": n("rel_SelfConsumption"),
+            "meter": site.get("Meter_Location") not in (None, "unknown") and n("P_Grid") is not None}
+
 
 def _fmt_ms(v):
     return "–" if v is None else f"{v:.1f} ms" if v < 10 else f"{v:.0f} ms"
@@ -1492,6 +1530,7 @@ SLASH_COMMANDS = [
     {"name": "vms", "description": "Proxmox VMs and LXCs"},
     {"name": "backups", "description": "Last backup run and VMs without a recent backup"},
     {"name": "internet", "description": "Your home internet: latency, packet loss, speed, outages"},
+    {"name": "solar", "description": "Your solar panels: power now, today's energy, the grid"},
     {"name": "alerts", "description": "The last alerts"},
     {"name": "mute", "description": "Pause alerts for a host, a service or everything",
      "options": [{"type": 3, "name": "what", "description": "Start typing a name", "required": True, "autocomplete": True},
@@ -1899,6 +1938,8 @@ class Monitor:
         self.inet_mon = InternetMonitor(cfg["internet"]) if en is True else None
         self.inet = {}              # site ("" or probe name) -> internet connection state
         self.forecast = {}          # host -> early warnings: disks filling up, memory creeping up
+        self.solar = {}             # site -> latest inverter reading
+        self._solar_day = {}        # site -> (day start, Wh so far) cache
         self.smart_base = {}        # "host|drive|counter" -> value last alerted on (or first seen)
         self._smart_alerted = {}    # (host, drive) -> when its counters were last alerted on
         self._last_forecast = 0
@@ -2154,7 +2195,8 @@ class Monitor:
         if op == "mute":
             ident, hours = str(req.get("id") or ""), _num(req.get("hours"))
             with self.lock:
-                if not any(ident in self.items[k] for k in KINDS) and ident.removeprefix("inet:") not in self.inet:
+                if not any(ident in self.items[k] for k in KINDS) and ident.removeprefix("inet:") not in self.inet \
+                        and ident.removeprefix("solar:") not in self.solar:
                     raise ValueError("That item isn't there any more. Reload the page.")
                 if hours is None or not 0 <= hours <= 24 * 30:
                     raise ValueError("Pick how long to pause alerts.")
@@ -2395,6 +2437,19 @@ class Monitor:
                 if sp[2] is not None and sp[0] and sp[2] < 0.6 * sp[0]:
                     line += f" (slowest {sp[2]:.0f})"
             lines.append(line + ".")
+        # solar
+        for site in sorted(self.solar):
+            e = self._solar_energy(site, since, now)
+            if not e["pv"]:
+                continue
+            days = self._solar_daily(site, now, 7)
+            best = max((d for d in days if d["pv"]), key=lambda d: d["pv"], default=None)
+            line = f"**Solar:** {e['pv'] / 1000:.1f} kWh produced"
+            if e["load"]:
+                line += f", {e['load'] / 1000:.1f} kWh used, {e['sell'] / 1000:.1f} kWh sold, {e['buy'] / 1000:.1f} kWh bought"
+            if best:
+                line += f". Best day {datetime.datetime.fromtimestamp(best['t'], self._tz()).strftime('%a')} with {best['pv'] / 1000:.1f} kWh"
+            lines.append(line + ".")
         # early warnings
         early = []
         for hid, m in self.items["hosts"].items():
@@ -2493,6 +2548,16 @@ class Monitor:
                 res[s["id"]] = list(check_docker(s, hr[0] if hr else None))
         rnd = {"ts": int(time.time()), "services": res, "hosts": host_res,
                "ups": {i: f.result() for i, f in f_ups.items()}}
+        if self.cfg.get("solar"):
+            sol = self.cfg["solar"]
+            try:
+                rnd["solar"] = {**read_fronius(sol["url"]), "name": sol["name"], "link": sol.get("link") or sol["url"]}
+            except Exception as e:  # noqa: BLE001
+                rnd["solar"] = {"error": str(e)[:200] if isinstance(e, ValueError) else _short_err(e), "name": sol["name"]}
+            err = rnd["solar"].get("error")
+            if err != getattr(self, "_solar_err", None):
+                self._solar_err = err
+                log(f"[warning] solar inverter: {err}" if err else "solar inverter: reading it")
         if self.inet_mon:
             try:
                 rnd["internet"] = self.inet_mon.read(self.pool)
@@ -2667,9 +2732,12 @@ class Monitor:
             self.store.write("INSERT INTO ups VALUES (?,?,?,?,?,?,?)", rows)
         if isinstance(rnd.get("internet"), dict):
             self._inet_round(prefix[:-1], ts, rnd["internet"], live)
+        if isinstance(rnd.get("solar"), dict):
+            self._solar_round(prefix[:-1], ts, rnd["solar"], live)
 
     def tick(self):
-        has_local = any(self.cfg[k] for k in KINDS) or bool(self.public) or bool(self.ptero_client) or bool(self.inet_mon)
+        has_local = (any(self.cfg[k] for k in KINDS) or bool(self.public) or bool(self.ptero_client) or bool(self.inet_mon)
+                     or bool(self.cfg.get("solar")))
         rnd = self.collect() if has_local else None
         if self.mode == "probe":
             if rnd:
@@ -3063,6 +3131,95 @@ class Monitor:
         return {"now": round(cur, 1), "per_day": round(slope, 2), "r2": round(r2, 2), "days": round((rows[-1][0] - rows[0][0]) / 86400, 1),
                 "full_days": None if full is None else round(full, 1)}
 
+    # ---- solar ----
+    def _solar_round(self, site, ts, d, live):
+        err = str(d.get("error") or "")[:200]
+        if not err:
+            pv, grid, load = _num(d.get("pv")), _num(d.get("grid")), _num(d.get("load"))
+            self.store.write("INSERT INTO solar VALUES (?,?,?,?,?)", [(ts, site, pv, grid, load)])
+        if not live:
+            return
+        st = self.solar.setdefault(site, {"fails": 0})
+        st["fails"] = st["fails"] + 1 if err else 0
+        keys = ("pv", "grid", "load", "akku", "e_day", "e_year", "e_total", "autonomy", "selfcons")
+        st.update(ts=ts, err=err, name=str(d.get("name") or "Solar")[:60],
+                  link=str(d.get("link") or "")[:200] if str(d.get("link") or "").startswith(("http://", "https://")) else "")
+        if not err:
+            st.update({k: _num(d.get(k)) for k in keys}, meter=bool(d.get("meter")), seen=ts)
+        label = self._site_label(site)
+        # Inverters often drop off for a moment; only say something after 10 minutes without an answer.
+        iv = (self.probes.get(site) or {}).get("interval") or self.cfg["general"]["interval"]
+        self._flag(("solar", site), st["fails"] * iv >= 600,
+                   ("warning", f"🟠 The solar inverter at {label} isn't answering", err or "No answer."),
+                   (f"✅ The solar inverter at {label} answers again", ""), "solar:" + site)
+
+    def _solar_energy(self, site, since, until=None):
+        """Wh produced, used, bought and sold between two times, added up from the stored readings."""
+        rows = self.store.q("SELECT ts, pv, grid, load FROM solar WHERE site=? AND ts>=? AND ts<? ORDER BY ts",
+                            (site, since, until or 2**40))
+        iv = (self.probes.get(site) or {}).get("interval") or self.cfg["general"]["interval"]
+        out = {"pv": 0.0, "load": 0.0, "buy": 0.0, "sell": 0.0, "peak": 0.0}
+        prev = None
+        for ts, pv, grid, load in rows:
+            dt = min(ts - prev, 3 * iv) if prev is not None else iv
+            prev = ts
+            h = dt / 3600
+            out["pv"] += (pv or 0) * h
+            out["load"] += (load or 0) * h
+            if grid is not None:
+                out["buy" if grid > 0 else "sell"] += abs(grid) * h
+            out["peak"] = max(out["peak"], pv or 0)
+        return {k: round(v, 1) for k, v in out.items()}
+
+    def _day_start(self, now):
+        d = datetime.datetime.fromtimestamp(now, self._tz())
+        return int(d.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+    def solar_state(self):
+        now = int(time.time())
+        out = []
+        for site, st in sorted(self.solar.items()):
+            if not st.get("ts"):
+                continue
+            today = self._solar_energy(site, self._day_start(now))
+            lab = sum(_num((self.host.get(h["id"]) or {}).get("watts")) or 0 for h in self.items["hosts"].values()
+                      if (h.get("source") or "") == site and not self.probe_stale(h.get("source")))
+            stale = now - st["ts"] > 600 or self.probe_stale(site)
+            out.append({"site": site, "label": self._site_label(site), "name": st.get("name") or "Solar",
+                        "location": self.probes[site]["label"] if site in self.probes else self.cfg["general"]["location"],
+                        "ts": st["ts"], "seen": st.get("seen"), "stale": stale, "err": st.get("err") or "",
+                        "status": "unknown" if stale else "error" if self.flags.get(("solar", site)) else "ok",
+                        "link": st.get("link") or "", "meter": st.get("meter", False),
+                        **{k: st.get(k) for k in ("pv", "grid", "load", "akku", "e_year", "e_total", "autonomy", "selfcons")},
+                        "today": today, "lab_w": round(lab) if lab else None,
+                        "muted_until": self._mute_until("solar:" + site)})
+        return out
+
+    def _solar_daily(self, site, now, days=30):
+        start = self._day_start(now) - (days - 1) * 86400
+        rows = self.store.q("SELECT ts, pv, grid, load FROM solar WHERE site=? AND ts>=? ORDER BY ts", (site, start))
+        iv = (self.probes.get(site) or {}).get("interval") or self.cfg["general"]["interval"]
+        tz = self._tz()
+        by, prev = {}, None
+        for ts, pv, grid, load in rows:
+            dt = min(ts - prev, 3 * iv) if prev is not None else iv
+            prev = ts
+            day = int(datetime.datetime.fromtimestamp(ts, tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+            e = by.setdefault(day, {"t": day, "pv": 0.0, "load": 0.0, "buy": 0.0, "sell": 0.0})
+            h = dt / 3600
+            e["pv"] += (pv or 0) * h
+            e["load"] += (load or 0) * h
+            if grid is not None:
+                e["buy" if grid > 0 else "sell"] += abs(grid) * h
+        days_out = []
+        d = datetime.datetime.fromtimestamp(start, tz)
+        for _ in range(days):
+            t = int(d.timestamp())
+            e = by.get(t, {"t": t, "pv": None, "load": None, "buy": None, "sell": None})
+            days_out.append({k: (round(v) if isinstance(v, float) else v) for k, v in e.items()})
+            d = (d + datetime.timedelta(days=1, hours=2)).replace(hour=0)   # safe across DST changes
+        return days_out
+
     # ---- internet connection ----
     def _site_label(self, site):
         if site in self.probes:
@@ -3374,7 +3531,7 @@ class Monitor:
                 "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
                 "can_edit": self.can_edit, "pterodactyl": self.ptero_state(), "versions": self.versions_state(), "mute_all": self._mute_until("*"), "auth": bool(self.cfg["general"]["password"]),
-                "internet": self.internet_state(),
+                "internet": self.internet_state(), "solar": self.solar_state(),
                 "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
 
     # ---- Discord commands ----
@@ -3424,6 +3581,8 @@ class Monitor:
                 return self._backups_card()
             if cmd in ("internet", "net", "wan", "ping", "speed"):
                 return self._internet_card()
+            if cmd in ("solar", "sun", "pv", "fronius"):
+                return self._solar_card()
             if cmd in ("alerts", "events", "history", "log"):
                 return self._alerts_card()
             if cmd in ("mutes", "muted", "paused"):
@@ -3520,6 +3679,7 @@ class Monitor:
                 ("/service", "one service: state, response time, uptime, outages"), ("/players", "who's on your Minecraft servers"),
                 ("/containers", "Docker containers, stopped ones first"), ("/vms", "Proxmox VMs and LXCs"),
                 ("/backups", "last backup run and old backups"), ("/internet", "home internet: latency, speed, outages"),
+                ("/solar", "solar power now and today"),
                 ("/alerts", "the last alerts"),
                 ("/mute", "pause alerts (a host includes its services)"), ("/unmute", "turn them back on"),
                 ("/mutes", "what's paused"), ("/updates", "machines on an older version")]
@@ -3715,6 +3875,43 @@ class Monitor:
             if bad:
                 out.append(f"🩺 {str(dr.get('dev', '')).replace('/dev/', '')}: " + ", ".join(bad))
         return out
+
+    @staticmethod
+    def _kwh(wh):
+        return "–" if wh is None else f"{wh / 1000:.1f} kWh" if wh < 100000 else f"{wh / 1000:.0f} kWh"
+
+    @staticmethod
+    def _w(w):
+        return "–" if w is None else f"{w / 1000:.2f} kW" if abs(w) >= 1000 else f"{w:.0f} W"
+
+    def _solar_card(self):
+        L = self.solar_state()
+        if not L:
+            return "No solar data yet. Add a [solar] section with the inverter's address to the home probe's config.toml."
+        parts, color = [], self.GREEN
+        for n in L:
+            head = f"**☀️ {n['name']}**" + (f" · {n['location']}" if len(L) > 1 and n.get("location") else "")
+            if n["status"] != "ok":
+                color = self.AMBER
+                parts.append(f"{head}\n⚠️ {n['err'] or 'no data right now'}")
+                continue
+            t = n["today"]
+            line = f"{head}\n☀️ producing **{self._w(n['pv'])}**"
+            if n.get("load") is not None:
+                line += f" · 🏠 using {self._w(n['load'])}"
+            if n.get("grid") is not None:
+                line += f"\n{'⬆️ selling' if n['grid'] < 0 else '⬇️ buying'} {self._w(abs(n['grid']))} {'to' if n['grid'] < 0 else 'from'} the grid"
+            line += f"\n📅 today: {self._kwh(t['pv'])} produced (peak {self._w(t['peak'])})"
+            if n.get("meter"):
+                line += f", {self._kwh(t['load'])} used, {self._kwh(t['sell'])} sold, {self._kwh(t['buy'])} bought"
+            if n.get("lab_w") and n.get("pv") is not None:
+                line += f"\n🖥️ your lab draws {self._w(n['lab_w'])}: " + (
+                    "fully covered by the sun right now" if n["pv"] >= n["lab_w"] else f"the sun covers {100 * n['pv'] / n['lab_w']:.0f}%")
+            if n.get("e_total"):
+                line += f"\n🔆 {self._kwh(n['e_total'])} since it was installed"
+            parts.append(line)
+        return {"title": "☀️ Solar", "color": color, "description": "\n\n".join(parts)[:4000],
+                "url": self._open_url(L[0]["site"], "solar"), "buttons": [("Refresh", "refresh:solar")]}
 
     def _internet_card(self):
         L = self.internet_state()
@@ -4016,6 +4213,11 @@ class Monitor:
             rows = self.store.q("SELECT (ts/?)*? t, AVG(cpu), AVG(mem), AVG(netin), AVG(netout) FROM guests "
                                 "WHERE hid=? AND gid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, hid, int(gid), since))
             cols = ["cpu", "mem", "netin", "netout"]
+        elif kind == "solar":
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(pv), AVG(load), AVG(CASE WHEN grid>0 THEN grid ELSE 0 END), "
+                                "AVG(CASE WHEN grid<0 THEN -grid ELSE 0 END), MAX(pv) FROM solar "
+                                "WHERE site=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
+            cols = ["pv", "load", "buy", "sell", "pv_max"]
         elif kind == "inet":
             rows = self.store.q("SELECT (ts/?)*? t, AVG(ms), MAX(ms), AVG(loss), MAX(loss), AVG(jitter) FROM inet "
                                 "WHERE site=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
@@ -4073,6 +4275,15 @@ class Monitor:
             out["summary"] = {k: (None if v is None else round(v, 1)) for k, v in zip(keys, r)}
             if out["summary"]["watts_avg"] is not None:
                 out["summary"]["kwh_month"] = round(out["summary"]["watts_avg"] * 24 * 30 / 1000, 1)
+        elif kind == "solar":
+            if ident not in self.solar:
+                return None
+            out["daily"] = self._solar_daily(ident, now)
+            out["range_energy"] = self._solar_energy(ident, now - span)
+            ds = self._day_start(now)
+            out["week"] = self._solar_energy(ident, ds - 6 * 86400)
+            out["month"] = self._solar_energy(ident, ds - 29 * 86400)
+            ident = "solar:" + ident
         elif kind == "inet":
             if ident not in self.inet:
                 return None

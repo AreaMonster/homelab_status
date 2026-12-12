@@ -85,6 +85,12 @@ drive_temp_warn = 55         # °C that triggers a drive temperature alert (bare
 #   alert     = false                       show it, but don't notify
 #   guest_alerts = false                    Proxmox: don't alert when a running VM or container stops
 #
+# Solar (optional): a Fronius inverter's local Solar API. On a GEN24, turn it on in the
+# inverter's web page under Communication > Solar API.
+# [solar]
+# url = "http://192.168.1.50"
+# name = "Fronius GEN24"
+#
 # Internet monitoring (optional settings; on by default for a probe and for a server
 # without probes): pings every check, public IP every 10 minutes, a daily speed test.
 # [internet]

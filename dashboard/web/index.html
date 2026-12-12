@@ -228,6 +228,16 @@ dialog.wide{width:min(1180px,96vw);max-height:94vh;padding:26px 28px}
 dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
 .dmeta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--mute);font-size:14px;margin-top:6px}
 .dmeta b{color:var(--ink);font-weight:500}
+.flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;gap:6px;margin-top:14px}
+.flow .nd{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:8px 10px;text-align:center;min-width:0}
+.flow .nd b{display:block;font:500 19px/1.2 "Inter Tight",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.flow .nd span{color:var(--mute);font-size:12px}
+.flow .ar{color:var(--mute);font-size:18px}
+.flow .ar.on{color:#fbb315}
+.sbars{display:flex;align-items:flex-end;gap:3px;height:140px;margin-top:10px}
+.sbars i{flex:1;min-width:0;border-radius:3px 3px 0 0;background:#fbb315;position:relative}
+.sbars i.none{background:var(--line);height:2px!important}
+.sbars i:hover,.sbars i:focus{outline:2px solid var(--ink);outline-offset:1px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:18px}
 .kpi{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
 .kpi b{display:block;font:500 22px/1.2 "Inter Tight",sans-serif;font-variant-numeric:tabular-nums}
@@ -325,6 +335,10 @@ dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-ite
   <section id="netSec" hidden>
     <div class="sechead"><h2>Internet</h2><p id="netNote"></p></div>
     <div class="ups" id="netList"></div>
+  </section>
+  <section id="solSec" hidden>
+    <div class="sechead"><h2>Solar</h2><p id="solNote"></p></div>
+    <div class="ups" id="solList"></div>
   </section>
   <section id="upsSec" hidden>
     <div class="sechead"><h2>Power backup</h2></div>
@@ -550,7 +564,7 @@ function render(){
     ...(cons.length?[[`${cons.filter(c=>c.state==='running').length}/${cons.length}`,'Docker containers running']]:[]),
     ...(gs.length?[[`${gs.filter(g=>g.status==='running').length}/${gs.length}`,'VMs and LXCs running']]:[]),
   ].map(([b,s,c])=>`<div class="stat ${c||''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
-  renderAttn();renderServices();renderHosts();renderNet();renderUps();renderEvents();
+  renderAttn();renderServices();renderHosts();renderNet();renderSolar();renderUps();renderEvents();
   setFavicon(down.length||off.length?'#dc3c3d':$('#attn li.w')?'#fbb315':'');
   $('#foot').innerHTML=esc((demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.')+
     (!demo&&full.auth?' <a href="logout" style="color:inherit">Log out</a>':'')+(!demo&&installTip()?` <span class="itip">${esc(installTip())}</span>`:'');
@@ -751,6 +765,55 @@ async function openNet(site,quiet){
   lineChart($('#nLoss'),{d:h,label:'Packet loss',yMax:100,fmt:(v,a)=>v==null?'–':a?num(v)+'%':v.toFixed(1)+'%',series:[{key:'loss',name:'Average',color:SERIES[2]},...(h.bucket>60?[{key:'loss_max',name:'Worst check',color:SERIES[1]}]:[])],h:160});
 }
 
+// ---------- solar: a Fronius inverter, read by the probe ----------
+const fmtW=v=>v==null?'–':Math.abs(v)>=1000?(v/1000).toFixed(2)+' kW':Math.round(v)+' W';
+const fmtKwh=wh=>wh==null?'–':wh>=100000?Math.round(wh/1000)+' kWh':(wh/1000).toFixed(1)+' kWh';
+const solList=()=>(full.solar||[]).filter(n=>!loc||n.location===loc);
+function solPill(n){return n.status==='error'?pill('down','Not answering'):n.status!=='ok'?pill('unk','No data'):n.pv>20?pill('up','Producing'):pill('unk','Not producing');}
+function flowHTML(n){const g=n.grid,sell=g!=null&&g<0;
+  return `<div class="flow" aria-label="Energy flow"><div class="nd"><b>${esc(fmtW(n.pv))}</b><span>☀️ solar</span></div><span class="ar ${n.pv>20?'on':''}" aria-hidden="true">→</span>
+    <div class="nd"><b>${esc(fmtW(n.load))}</b><span>🏠 house</span></div><span class="ar ${sell?'on':''}" aria-hidden="true">${g==null?'':sell?'→':'←'}</span>
+    <div class="nd"><b>${esc(g==null?'–':fmtW(Math.abs(g)))}</b><span>${g==null?'grid (no meter)':sell?'⚡ sold to grid':'⚡ from grid'}</span></div></div>`;}
+function renderSolar(){
+  const L=solList();$('#solSec').hidden=!L.length;if(!L.length)return;
+  $('#solNote').textContent='From your inverter, read on your home network every check.';
+  $('#solList').innerHTML=L.map(n=>{const t=n.today||{};
+    return `<article class="card"><div class="hd"><div><h3><a href="#" data-sol="${esc(n.site)}">${esc(n.name)}</a></h3><div class="meta">${locTag(n)}${esc(n.status==='ok'?(n.e_total?fmtKwh(n.e_total)+' since it was installed':''):n.err||'No data right now')}</div></div>${solPill(n)}</div>
+      ${n.status==='ok'?flowHTML(n):''}
+      <div class="facts"><span><b>${esc(fmtKwh(t.pv))}</b> produced today</span>${n.meter?`<span><b>${esc(fmtKwh(t.load))}</b> used</span><span><b>${esc(fmtKwh(t.sell))}</b> sold</span><span><b>${esc(fmtKwh(t.buy))}</b> bought</span>`:''}
+        ${n.lab_w&&n.status==='ok'?`<span>lab draws <b>${esc(fmtW(n.lab_w))}</b>: ${n.pv>=n.lab_w?'all from the sun':`${Math.round(100*n.pv/n.lab_w)}% from the sun`}</span>`:''}</div>
+      <div class="chart" data-solc="${esc(n.site)}"></div>
+      ${!custom?`<div class="ft" style="justify-content:space-between">${safeUrl(n.link)?`<a class="btn" style="min-height:36px;font-size:14px;padding:0 10px" href="${esc(safeUrl(n.link))}" target="_blank" rel="noopener">Inverter page</a>`:'<span></span>'}<button class="sm" data-sol="${esc(n.site)}">Details</button></div>`:''}</article>`;}).join('');
+  for(const n of L){const box=document.querySelector(`[data-solc="${CSS.escape(n.site)}"]`);history('solar',n.site).then(d=>{if(box)lineChart(box,{d,label:'Power',fmt:(v,a)=>v==null?'–':a?num(v):fmtW(v),series:[{key:'pv',name:'Solar',color:SERIES[0]},...(n.meter?[{key:'load',name:'House',color:SERIES[1]}]:[])],h:120});}).catch(()=>{});}
+}
+document.addEventListener('click',e=>{const a=e.target.closest('[data-sol]');if(a){e.preventDefault();openSolar(a.dataset.sol);}});
+async function openSolar(site,quiet){
+  const n=(full.solar||[]).find(x=>x.site===site);if(!n)return;openDlg={kind:'solar',id:site};dlg.querySelector('.rng').hidden=false;
+  $('#dlgTitle').innerHTML=esc(n.name)+' '+solPill(n);
+  $('#dlgSub').innerHTML=[n.location?'at '+esc(n.location):'',n.e_total?esc(fmtKwh(n.e_total))+' since it was installed':'',n.meter?'with a grid meter':'no grid meter: production only',safeUrl(n.link)?`<a href="${esc(safeUrl(n.link))}" target="_blank" rel="noopener">inverter page</a>`:''].filter(Boolean).join(' · ');
+  const body=$('#dlgBody');if(!quiet)body.innerHTML='<p class="empty">Loading…</p>';openDialog();
+  let h,D={};
+  try{[h,D]=await Promise.all([history('solar',site),detail('solar',site).catch(()=>({}))]);}catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
+  if(openDlg?.id!==site||openDlg?.kind!=='solar')return;
+  const t=n.today||{},W=D.week||{},M=D.month||{},R=D.range_energy||{},days=D.daily||[];
+  const pct=(a,b)=>b?Math.round(100*a/b)+'%':'–';
+  const mx=Math.max(1,...days.map(d=>d.pv||0));
+  body.innerHTML=`${n.status==='ok'?flowHTML(n):''}<div class="kpis">
+      ${kpi(fmtKwh(t.pv),'produced today, peak '+fmtW(t.peak))}${kpi(fmtKwh(W.pv),'last 7 days')}${kpi(fmtKwh(M.pv),'last 30 days')}
+      ${n.meter?kpi(pct(M.pv-M.sell,M.pv),'of your solar used at home (30 days)')+kpi(pct(M.load-M.buy,M.load),'of your use covered by solar (30 days)')+kpi(fmtKwh(M.sell),'sold to the grid (30 days)'):''}
+    </div>
+    <div class="dsec"><div class="chart" id="sPw"></div></div>
+    ${n.meter?'<div class="dsec"><div class="chart" id="sGrid"></div></div>':''}
+    <div class="dsec"><h3>Produced per day <small>last 30 days · ${esc(rangeName())}: ${esc(fmtKwh(R.pv))}${n.meter?`, ${esc(fmtKwh(R.load))} used`:''}</small></h3>
+      <div class="sbars" role="list">${days.map(d=>{const lbl=new Date(d.t*1000).toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'});
+        return d.pv==null?`<i class="none" role="listitem" tabindex="0" title="${esc(lbl)}: no data"></i>`:`<i role="listitem" tabindex="0" style="height:${Math.max(2,100*d.pv/mx)}%" title="${esc(lbl)}: ${esc(fmtKwh(d.pv))} produced${d.load!=null&&n.meter?`, ${esc(fmtKwh(d.load))} used, ${esc(fmtKwh(d.sell))} sold`:''}"></i>`;}).join('')}</div>
+      ${days.length?`<div class="stripax"><span>${esc(new Date(days[0].t*1000).toLocaleDateString([],{month:'short',day:'numeric'}))}</span><span>today</span></div>`:''}</div>
+    <div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div>`;
+  const wf=(v,a)=>v==null?'–':a?num(v):fmtW(v);
+  lineChart($('#sPw'),{d:h,label:'Solar and house',fmt:wf,series:[{key:'pv',name:'Solar',color:SERIES[0]},...(n.meter?[{key:'load',name:'House',color:SERIES[1]}]:[])],h:220});
+  if($('#sGrid'))lineChart($('#sGrid'),{d:h,label:'Grid',fmt:wf,series:[{key:'sell',name:'Sold',color:SERIES[2]},{key:'buy',name:'Bought',color:SERIES[1]}],h:160});
+}
+
 function renderEvents(){
   const ev=state.events,ch=state.alert_channels||[];
   $('#alertNote').textContent=ch.length?'Sent to '+ch.join(', ')+'.':'No alert channel set yet, so alerts only show here.';
@@ -773,10 +836,11 @@ function openDialog(){dlg.classList.add('wide');
   const h='#'+openDlg.kind+'='+encodeURIComponent(openDlg.id);
   if(location.hash!==h){if(dlg.open||pushedDlg)H.replaceState({dlg:1},'',h);else pushedDlg=H.pushState({dlg:1},'',h);}
   if(!dlg.open)dlg.showModal();}
-window.addEventListener('popstate',()=>{if(!/^#(host|service|updates|internet)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
-function openFromHash(){const m=/^#(host|service|updates|internet)=(.*)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
+window.addEventListener('popstate',()=>{if(!/^#(host|service|updates|internet|solar)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
+function openFromHash(){const m=/^#(host|service|updates|internet|solar)=(.*)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
   if(m[1]==='updates'){if(openDlg?.kind!=='updates')openUpdates();return;}
   if(m[1]==='internet'){if(!(openDlg?.kind==='internet'&&openDlg.id===id))openNet(id);return;}
+  if(m[1]==='solar'){if(!(openDlg?.kind==='solar'&&openDlg.id===id))openSolar(id);return;}
   if(openDlg&&openDlg.kind===m[1]&&openDlg.id===id)return;
   if(m[1]==='host'?full.hosts.some(x=>x.id===id):full.services.some(x=>x.id===id))(m[1]==='host'?openHost:openService)(id);}
 const kpi=(v,label,bad)=>`<div class="kpi ${bad?'bad':''}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`;
@@ -1031,7 +1095,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-hist]');if(b){e.preventDefault();openService(b.dataset.hist);return;}
   const hb=e.target.closest('[data-host]');if(hb&&hb.dataset.host){e.preventDefault();openHost(hb.dataset.host);}
 });
-const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg?.kind==='updates')openUpdates();else if(openDlg?.kind==='internet')openNet(openDlg.id,true);else if(openDlg)openService(openDlg.id);};
+const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg?.kind==='updates')openUpdates();else if(openDlg?.kind==='internet')openNet(openDlg.id,true);else if(openDlg?.kind==='solar')openSolar(openDlg.id,true);else if(openDlg)openService(openDlg.id);};
 // which machines run an older version, and the command that updates each
 function openUpdates(){openDlg={kind:'updates',id:'all'};const V=full.versions||{},rows=V.outdated||[];
   $('#dlgTitle').textContent=rows.length?`${rows.length} to update`:'Everything is up to date';
@@ -1069,10 +1133,11 @@ function renderAttn(){
   {const od=full.versions?.outdated||[];if(od.length&&!demo||demo&&od.length)rows.push({c:'w',name:`${od.length} machine${od.length>1?'s':''} on an older version`,sub:`Newest is ${full.versions.latest}: ${od.map(r=>r.name).slice(0,4).join(', ')}${od.length>4?'…':''}`,upd:true});}
   for(const n of netList()){if(n.status==='down')rows.push({c:'c',name:netTitle(n),sub:'Down: every ping to the internet is lost.',net:n.site});
     else if(n.status==='warn')rows.push({c:'w',name:netTitle(n),sub:`Unstable: ${n.loss}% packet loss, ${fmtMs(n.ms)} latency right now.`,net:n.site});}
+  for(const n of solList())if(n.status==='error')rows.push({c:'w',name:n.name,sub:`The inverter isn't answering: ${n.err||'no answer'}`,sol:n.site});
   if(full.mute_all)rows.unshift({c:'w',name:'All alerts are paused',sub:`Until ${fmtTime(full.mute_all,full.mute_all-nowS()>20*3600)}. Send the bot "unmute all" to turn them on again.`});
   $('#attnSec').hidden=!rows.length;
   $('#attnNote').textContent=rows.length?`${rows.length} thing${rows.length>1?'s':''} to look at.`:'';
-  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':r.net!=null?`<button class="sm ghost" data-net="${esc(r.net)}">Show</button>`:''}</li>`).join('');
+  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':r.net!=null?`<button class="sm ghost" data-net="${esc(r.net)}">Show</button>`:r.sol!=null?`<button class="sm ghost" data-sol="${esc(r.sol)}">Show</button>`:''}</li>`).join('');
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-goto]');if(!b)return;
   const el=document.querySelector(`[data-id="${CSS.escape(b.dataset.goto)}"]`);if(!el)return;
@@ -1545,6 +1610,14 @@ const DEMO=(()=>{
   const guestHist=(id,rng)=>{const gid=+id.split('|')[1],g=pveG.find(x=>x.id===gid);const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],netin:[],netout:[]};
     if(!g||g.status!=='running')return o;for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){o.t.push(t);o.cpu.push(+(g.cpu_pct*(0.6+rnd()*0.8)).toFixed(1));o.mem.push(g.mem*(0.95+rnd()*0.1));o.netin.push(Math.round(g.net_in*(0.5+rnd())));o.netout.push(Math.round(g.net_out*(0.5+rnd())));}return o;};
   const inetOut=[[now-3*86400-5*H,now-3*86400-5*H+14*60]];
+  // solar: a December day in central Europe, a different amount of cloud each day
+  const dayF=t=>{const k=Math.floor(t/86400);const x=Math.sin(k*12.9898)*43758.5453;return 0.3+0.7*(x-Math.floor(x));};
+  const sunW=t=>{const d=new Date(t*1000),h=d.getHours()+d.getMinutes()/60;if(h<8.2||h>16.6)return 0;const x=(h-8.2)/8.4;return 4200*Math.pow(Math.sin(Math.PI*x),1.3)*dayF(t)*(0.9+0.1*Math.sin(t/900));};
+  const houseW=t=>{const h=new Date(t*1000).getHours();return 420+(h>=18&&h<=22?650:h>=7&&h<=9?380:0)+((t/600|0)%7)*25;};
+  const solarHist=rng=>{const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],pv:[],load:[],buy:[],sell:[],pv_max:[]};
+    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const pv=sunW(t),l=houseW(t),g=l-pv;o.t.push(t);o.pv.push(+pv.toFixed(1));o.load.push(+l.toFixed(1));o.buy.push(+Math.max(0,g).toFixed(1));o.sell.push(+Math.max(0,-g).toFixed(1));o.pv_max.push(+(pv*1.05).toFixed(1));}return o;};
+  const solarEnergy=(a,b)=>{const e={pv:0,load:0,buy:0,sell:0,peak:0};for(let t=a;t<b;t+=600){const pv=sunW(t),l=houseW(t),g=l-pv,f=600/3600;e.pv+=pv*f;e.load+=l*f;e[g>0?'buy':'sell']+=Math.abs(g)*f;e.peak=Math.max(e.peak,pv);}return e;};
+  const dayStart=t=>{const d=new Date(t*1000);d.setHours(0,0,0,0);return d.getTime()/1000;};
   const inetHist=rng=>{const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],ms:[],ms_max:[],loss:[],loss_max:[],jitter:[]};
     for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const down=inetOut.some(([a,e])=>t+b>a&&t<e),eve=new Date(t*1000).getHours()>=19&&new Date(t*1000).getHours()<=22;
       o.t.push(t);const ms=10+rnd()*3+(eve?6+rnd()*5:0);o.ms.push(down&&b<=300?null:+ms.toFixed(1));o.ms_max.push(+(ms*(1.4+rnd())).toFixed(1));
@@ -1552,6 +1625,9 @@ const DEMO=(()=>{
   const demoDetail=(type,id,rng)=>{
     const st=DEMO_STATE||{};const ev=(st.events||[]).filter(e=>e.ref===id||e.ref==='inet:'+id&&type==='inet');
     const days=Array.from({length:30},(_,i)=>{const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-29+i);return d.getTime()/1000;});
+    if(type==='solar'){const ds=dayStart(now);
+      const daily=days.map(t=>{const e=solarEnergy(t,Math.min(t+86400,now));return{t,pv:Math.round(e.pv),load:Math.round(e.load),buy:Math.round(e.buy),sell:Math.round(e.sell)};});
+      return{daily,range_energy:solarEnergy(now-RANGE_SPAN[rng],now),week:solarEnergy(ds-6*86400,now),month:solarEnergy(ds-29*86400,now),events:ev};}
     if(type==='inet'){const ms=inetHist(rng).ms.filter(v=>v!=null).sort((a,b)=>a-b),pick=p=>ms[Math.min(ms.length-1,Math.floor(p*ms.length))];
       const daily=days.map(t=>{let down=0;for(const[a,b]of inetOut)down+=Math.max(0,Math.min(b,t+86400)-Math.max(a,t));const span=Math.min(86400,now-t);return{t,up:span>0?1-down/span:null,n:Math.round(span/60)};});
       return{uptime:{'1h':100,'24h':100,'7d':99.86,'30d':99.97},daily,ms:{avg:ms.reduce((a,b)=>a+b,0)/ms.length,min:ms[0],p50:pick(.5),p95:pick(.95),max:ms[ms.length-1],n:ms.length},
@@ -1570,7 +1646,7 @@ const DEMO=(()=>{
       disks:id==='nas'?{'/':{per_day:12e6,full_days:null},'/mnt/tank':{per_day:95e9,full_days:29.8}}:{'/':{per_day:id==='pve1'?2.1e9:150e6,full_days:id==='pve1'?476:null}}};};
   let DEMO_STATE=null;
   return{
-    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):type==='guest'?guestHist(id,rng):type==='inet'?inetHist(rng):upsHist(rng)),
+    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):type==='guest'?guestHist(id,rng):type==='inet'?inetHist(rng):type==='solar'?solarHist(rng):upsHist(rng)),
     detail:demoDetail,
     state(){
       const sv=services.map(([id,name,group,host,check,target])=>{
@@ -1599,6 +1675,9 @@ const DEMO=(()=>{
       const u=cached('ups24h',()=>upsHist('24h'));
       return DEMO_STATE={title:'Homelab',now,interval:60,last_check:now-20,versions:{latest:'2026.12.12',server:'2026.12.12',outdated:[{name:'Raspberry Pi (Pi-hole)',version:'2026.12.11',cmd:'cd /opt/homelab_status && sudo git pull && sudo sh agent/install.sh baremetal'}]},services:sv,hosts:hs,
         locations:[{name:'VPS',kind:'server',last:now-20,ok:true},{name:'Home',kind:'probe',last:now-34,ok:true,interval:60}],
+        solar:(()=>{const pv=sunW(now),l=houseW(now);return[{site:'home',label:'Home',name:'Fronius GEN24',location:'Home',ts:now-34,stale:false,err:'',status:'ok',link:'',meter:true,
+          pv,load:l,grid:l-pv,akku:null,e_year:null,e_total:6.24e6,autonomy:pv>=l?100:Math.round(100*pv/l),selfcons:pv?Math.min(100,Math.round(100*l/pv)):null,
+          today:solarEnergy(dayStart(now),now),lab_w:Math.round(hs.reduce((a,h)=>a+(h.watts||0),0)),muted_until:null}];})(),
         internet:[{site:'home',label:'Home',location:'Home',ts:now-34,status:'ok',ms:11.4,loss:0,jitter:1.2,targets:{'1.1.1.1':{ms:10.9,loss:0,jitter:1.1},'8.8.8.8':{ms:11.9,loss:0,jitter:1.3}},
           ip:'198.51.100.23',ip_since:now-9*86400,speed:{ts:now-5*H,down:487.3,up:46.1,ms:9.8,error:null},testing:false,uptime_24h:100,ms_24h:12.1,loss_24h:0.02,muted_until:null}],
         ups:[{id:'ups',name:'UPS 1500 VA',location:'Home',stale:false,online:true,err:'',data:{status:'OL',onbatt:false,lowbatt:false,load:u.load[u.load.length-1],watts:u.watts[u.watts.length-1],charge:100,runtime_s:2280,model:'Line-interactive 1500 VA'}}],
