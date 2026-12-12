@@ -316,16 +316,20 @@ Alerts arrive as colored cards: red for down, amber for warnings and green for r
 
 ### Commands
 
-The dashboard server stays connected to Discord, so the bot answers right away. In your DM with the bot, type `/` and pick one:
+The dashboard server stays connected to Discord, so the bot answers right away, with colored cards. In your DM with the bot, type `/` and pick one:
 
 - `/status`: what's down, offline or needs a look
-- `/mute`: pause alerts. Start typing a host or service name and pick it from the list, or pick "Everything", then choose how long (1 hour if you leave it out). A muted host also mutes the services on it.
-- `/unmute`: turn them back on (the list shows what's paused)
-- `/mutes`: what's paused and for how long
-- `/updates`: machines running an older version, with the command for each
-- `/help`
+- `/host`: one machine: CPU, memory, temperature, network, disks, VMs, containers, updates, health
+- `/service`: one service: state, response time, uptime over 24 hours / 7 days / 30 days, players, certificate, last problem
+- `/players`: who's online on your Minecraft servers
+- `/containers`: Docker containers on every host (or one), stopped and unhealthy ones first
+- `/vms`: Proxmox VMs and LXCs
+- `/backups`: last backup run and VMs without a recent backup
+- `/alerts`: the last alerts
+- `/mute`: pause alerts. Start typing a host or service name and pick it, or pick "Everything", then choose how long (1 hour if you leave it out). A muted host also mutes the services on it.
+- `/unmute`, `/mutes`, `/updates`, `/help`
 
-**To get them in your DM with the bot**, Discord wants the app installed on your account too: in the [Developer Portal](https://discord.com/developers/applications), open your app, go to **Installation**, tick **User Install**, and save. Open the **Install Link** shown there, choose **Add to My Apps**, then restart the dashboard (`docker compose restart`). Without that, the commands show in the server you share with the bot.
+Names are suggested as you type. Cards have buttons: **Refresh**, **Mute 1 h / 1 day**, and **Open dashboard** when `dashboard_url` is set. Alert DMs come with **Mute 1 h**, **Mute 1 day** and **Details** buttons, so you can silence something straight from the notification.
 
 Typing them as plain messages works too: `status`, `mute pve 2h`, `mute all 30m`, `unmute all`. Only your own account (discord_user_id) can use them. If the commands don't show up after the first start, restart the Discord app (Ctrl+R on desktop). Set `discord_commands = false` under `[alerts]` to turn this off.
 

@@ -46,7 +46,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.3"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.4"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -1072,14 +1072,19 @@ class Alerter:
         if self.batch is not None:
             self.batch.append({"level": level, "ref": str(ref or ""), "title": title, "body": body, "kind": kind})
             return
-        self.notify(level, title, body)
+        self.notify(level, title, body, ref)
 
-    def notify(self, level, title, body):
-        threading.Thread(target=self._send_all, args=(level, title, body), daemon=True).start()
+    def notify(self, level, title, body, ref=None):
+        threading.Thread(target=self._send_all, args=(level, title, body, ref), daemon=True).start()
 
-    def _send_all(self, level, title, body):
+    target = None   # set by the Monitor: alert ref -> item id that a Mute button can pause, or None
+
+    def _send_all(self, level, title, body, ref=None):
         for ch in self.channels():
             try:
+                if ch == "discord":
+                    self._discord(level, title, body, ref)
+                    continue
                 getattr(self, "_" + ch)(level, title, body)
             except Exception as e:  # noqa: BLE001
                 log(f"alert via {ch} failed: {_short_err(e)}")
@@ -1119,13 +1124,20 @@ class Alerter:
             e["url"] = self.a["dashboard_url"]
         return {"embeds": [e]}
 
-    def _discord(self, level, title, body):
+    def _discord(self, level, title, body, ref=None):
         """Direct message from your own bot. See README, "Discord DMs"."""
         # Discord asks API clients for a "DiscordBot (url, version)" user agent.
         hdr, api = self._discord_hdr(), self._discord_base()
         self._discord_dm()
         self._discord_step = "sending the message"
-        self._post(f"{api}/channels/{self._dm_channel}/messages", self._discord_embed(level, title, body), hdr)
+        msg = self._discord_embed(level, title, body)
+        iid = self.target(ref) if self.target and ref and level != "ok" else None
+        if iid and self.a.get("discord_commands", True):
+            msg["components"] = [{"type": 1, "components": [
+                {"type": 2, "style": 2, "label": "Mute 1 h", "custom_id": f"mute:{iid}:1h"},
+                {"type": 2, "style": 2, "label": "Mute 1 day", "custom_id": f"mute:{iid}:1d"},
+                {"type": 2, "style": 2, "label": "Details", "custom_id": f"show:{iid}"}]}]
+        self._post(f"{api}/channels/{self._dm_channel}/messages", msg, hdr)
 
     def _discord_hdr(self):
         return {"Authorization": f"Bot {self.a['discord_bot_token']}", "User-Agent": DISCORD_UA}
@@ -1144,8 +1156,8 @@ class Alerter:
                 self._dm_channel = json.loads(r.read())["id"]
         return self._dm_channel
 
-    def discord_reply(self, text, ref_id=None):
-        body = {"content": text[:1990], "allowed_mentions": {"parse": []}}
+    def discord_reply(self, res, ref_id=None):
+        body = discord_payload(res)
         if ref_id:
             body["message_reference"] = {"message_id": ref_id, "fail_if_not_exists": False}
         self._post(f"{self._discord_base()}/channels/{self._discord_dm()}/messages", body, self._discord_hdr())
@@ -1290,10 +1302,38 @@ def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=
         ws.close()
 
 
+def discord_payload(res):
+    """A command's answer (text or card) as a Discord message body."""
+    if not isinstance(res, dict):
+        return {"content": str(res)[:1990], "allowed_mentions": {"parse": []}}
+    e = {"title": str(res.get("title") or "")[:256], "description": str(res.get("description") or "")[:4000],
+         "color": res.get("color") or 0x8F7AA8}
+    if res.get("url"):
+        e["url"] = res["url"]
+    if res.get("fields"):
+        e["fields"] = [{"name": str(n)[:256], "value": (str(v) or "–")[:1024], "inline": bool(inl)} for n, v, inl in res["fields"][:25]]
+    out = {"embeds": [e], "allowed_mentions": {"parse": []}, "components": []}
+    btns = [{"type": 2, "style": 2, "label": str(lab)[:80], "custom_id": str(cid)[:100]} for lab, cid in (res.get("buttons") or [])]
+    if res.get("url"):
+        btns.append({"type": 2, "style": 5, "label": "Open dashboard", "url": res["url"]})
+    for i in range(0, min(len(btns), 25), 5):
+        out["components"].append({"type": 1, "components": btns[i:i + 5]})
+    return out
+
+
 DURATIONS = [("15 minutes", "15m"), ("30 minutes", "30m"), ("1 hour", "1h"), ("2 hours", "2h"), ("6 hours", "6h"),
              ("12 hours", "12h"), ("1 day", "1d"), ("3 days", "3d"), ("1 week", "7d")]
+_NAME = {"type": 3, "name": "name", "description": "Start typing a name", "required": True, "autocomplete": True}
 SLASH_COMMANDS = [
     {"name": "status", "description": "What's down, offline or needs a look"},
+    {"name": "host", "description": "One machine: CPU, memory, disks, updates, VMs, containers", "options": [_NAME]},
+    {"name": "service", "description": "One service: state, response time, uptime, last problem", "options": [_NAME]},
+    {"name": "players", "description": "Who's online on your Minecraft servers"},
+    {"name": "containers", "description": "Docker containers, stopped ones first",
+     "options": [{**_NAME, "required": False, "description": "Only this host (all if left out)"}]},
+    {"name": "vms", "description": "Proxmox VMs and LXCs"},
+    {"name": "backups", "description": "Last backup run and VMs without a recent backup"},
+    {"name": "alerts", "description": "The last alerts"},
     {"name": "mute", "description": "Pause alerts for a host, a service or everything",
      "options": [{"type": 3, "name": "what", "description": "Start typing a name", "required": True, "autocomplete": True},
                  {"type": 3, "name": "for", "description": "How long (1 hour if left out)",
@@ -1424,18 +1464,28 @@ class DiscordGateway:
             focused = next((o for o in opts.values() if o.get("focused")), {})
             choices = self.mon.discord_suggest(data.get("name"), str(focused.get("value") or ""))
             return self._api("POST", cb, {"type": 8, "data": {"choices": choices}})
-        if d.get("type") != 2:
+        if d.get("type") not in (2, 3):
             return
         if str(user.get("id")) != self.me:
             return self._api("POST", cb, {"type": 4, "data": {"content": "Only the owner of this homelab can use these.", "flags": 64}})
+        if d.get("type") == 3:   # a button
+            cid = str(data.get("custom_id") or "")
+            try:
+                res = self.mon.discord_button(cid)
+            except ValueError as e:
+                res = str(e)
+            # Refresh and Details replace the card in place; mutes answer underneath
+            same = cid.startswith("refresh:")
+            return self._api("POST", cb, {"type": 7 if same else 4, "data": {**discord_payload(res), "flags": 0 if same else private}})
         name = data.get("name")
         text = name
         if name == "mute":
             text = f"mute {opts.get('what', {}).get('value', '')} {opts.get('for', {}).get('value', '1h')}"
         elif name == "unmute":
             text = f"unmute {opts.get('what', {}).get('value', '')}"
-        self._api("POST", cb, {"type": 4, "data": {"content": self._run(text)[:1990], "flags": private,
-                                                   "allowed_mentions": {"parse": []}}})
+        elif name in ("host", "service", "containers") and opts.get("name"):
+            text = f"{name} {opts['name'].get('value', '')}"
+        self._api("POST", cb, {"type": 4, "data": {**discord_payload(self._run(text)), "flags": private}})
 
 
 # --------------------------------------------------------------------------
@@ -1698,6 +1748,7 @@ class Monitor:
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         self.alerter.muted = self.is_muted
+        self.alerter.target = self.mute_target
         self._managed_file = os.path.join(cfg["general"]["data_dir"], "managed.json")
         self.managed = {"rev": "", "hosts": [], "services": []}
         self._load_managed()
@@ -2327,7 +2378,7 @@ class Monitor:
             self.alerter.notify(level, title, body)
             return
         for a in out:
-            self.alerter.notify(a["level"], a["title"], a["body"])
+            self.alerter.notify(a["level"], a["title"], a["body"], a["ref"])
 
     def _ingest(self, rnd, prefix="", live=True):
         """Store one round of results. live=False only records history (late backlog)."""
@@ -2871,12 +2922,12 @@ class Monitor:
     # ---- Discord commands ----
     DUR_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)?$", re.I)
 
-    def _find_item(self, q):
+    def _find_item(self, q, only=None):
         q = q.strip().lower()
-        if q in ("all", "everything", "*"):
+        if q in ("all", "everything", "*") and not only:
             return "*", "everything"
         hits = []
-        for kind in ("hosts", "services"):
+        for kind in ((only,) if only else ("hosts", "services")):
             for iid, m in self.items[kind].items():
                 names = {str(m.get("name") or "").lower(), iid.lower(), iid.split(".")[-1].lower()}
                 if q in names:
@@ -2889,24 +2940,34 @@ class Monitor:
             raise ValueError(f"\"{q}\" matches {len(hits)} things: {', '.join(n for _, n in hits[:6])}. Be more exact.")
         raise ValueError(f"Nothing called \"{q}\". Try `status` to see names.")
 
+    # Answers are a plain string or a card: {"title", "description", "color", "fields", "buttons", "url"}.
+    GREEN, AMBER, RED, PLUM = 0x0AAC23, 0xFBB315, 0xDC3C3D, 0x8F7AA8
+
     def discord_command(self, text):
         words = text.split()
         cmd, rest = words[0].lower().lstrip("/!"), words[1:]
-        url = self.cfg["alerts"].get("dashboard_url") or ""
+        arg = " ".join(rest)
         with self.lock:
             if cmd in ("help", "?", "commands"):
-                return ("**Commands** (type `/` to pick one, or just write them)\n`/status`: what's down or needs a look\n"
-                        "`/mute`: pause alerts for a host, a service or everything (a host includes its services)\n"
-                        "`/unmute`: turn them back on\n`/mutes`: what's paused\n`/updates`: machines running an older version\n"
-                        "Typed works too: `mute pve 2h`, `mute all 30m`, `unmute all`.")
+                return self._help_card()
             if cmd in ("status", "s", "st"):
-                return self._status_text() + (f"\n{url}" if url else "")
+                return self._status_card()
+            if cmd in ("host", "h", "server", "machine"):
+                return self._host_card(self._find_item(arg, "hosts")[0]) if arg else "Which host? For example `/host pve`."
+            if cmd in ("service", "svc", "check"):
+                return self._service_card(self._find_item(arg, "services")[0]) if arg else "Which service? For example `/service jellyfin`."
+            if cmd in ("players", "minecraft", "mc"):
+                return self._players_card()
+            if cmd in ("containers", "docker", "c"):
+                return self._containers_card(self._find_item(arg, "hosts")[0] if arg else None)
+            if cmd in ("vms", "guests", "proxmox"):
+                return self._vms_card()
+            if cmd in ("backups", "backup"):
+                return self._backups_card()
+            if cmd in ("alerts", "events", "history", "log"):
+                return self._alerts_card()
             if cmd in ("mutes", "muted", "paused"):
-                now, m = time.time(), {k: v for k, v in self.layout["mute"].items() if v > time.time()}
-                if not m:
-                    return "Nothing is paused."
-                return "**Paused**\n" + "\n".join(
-                    f"• {'everything' if k == '*' else self._item_name(k)}: {human_dur(v - now)} left" for k, v in m.items())
+                return self._mutes_card()
             if cmd in ("mute", "pause", "snooze"):
                 if not rest:
                     return "Mute what? For example `mute pve 2h` or `mute all 30m`."
@@ -2921,35 +2982,290 @@ class Monitor:
                 self.layout["mute"][iid] = int(time.time() + secs)
                 self._save_layout()
                 extra = " and the services on it" if iid in self.items["hosts"] else ""
-                return f"🔕 Alerts for {name}{extra} are paused for {human_dur(secs)}."
+                return {"title": f"🔕 Paused: {name}", "color": self.PLUM,
+                        "description": f"No alerts for {name}{extra} until <t:{int(time.time() + secs)}:t> ({human_dur(secs)}).",
+                        "buttons": [("Unmute", f"unmute:{iid}")]}
             if cmd in ("unmute", "resume", "unpause"):
-                if not rest or " ".join(rest).lower() in ("all", "everything", "*"):
+                if not rest or arg.lower() in ("all", "everything", "*"):
                     self.layout["mute"] = {}
                     self._save_layout()
                     return "🔔 All alerts are on again."
-                iid, name = self._find_item(" ".join(rest))
+                iid, name = self._find_item(arg)
                 self.layout["mute"].pop(iid, None)
                 self._save_layout()
                 return f"🔔 Alerts for {name} are on again."
             if cmd in ("updates", "update", "versions"):
                 return self._updates_text()
-        return "I don't know that one. Send `help` for the commands."
+        return "I don't know that one. Send `/help` for the commands."
+
+    def discord_button(self, custom_id):
+        """A button under a card or an alert: mute:<id>:<dur>, unmute:<id>, show:<id>, refresh:<command>."""
+        kind, _, rest = custom_id.partition(":")
+        if kind == "mute":
+            iid, _, dur = rest.rpartition(":")
+            return self.discord_command(f"mute {iid} {dur}")
+        if kind == "unmute":
+            return self.discord_command(f"unmute {rest}")
+        if kind == "show":
+            with self.lock:
+                return self._host_card(rest) if rest in self.items["hosts"] else self._service_card(rest)
+        if kind == "refresh":
+            return self.discord_command(rest)
+        return "That button is from an older version."
+
+    def mute_target(self, ref):
+        """The item an alert is about, if it can be muted from the alert."""
+        ref = str(ref or "")
+        ref = ref[7:] if ref.startswith("public:") else ref
+        return ref if any(ref in self.items[k] for k in ("hosts", "services")) and len(ref) < 80 else None
+
+    def _open_url(self, iid=None, kind="host"):
+        base = (self.cfg["alerts"].get("dashboard_url") or "").rstrip("/")
+        if not base:
+            return ""
+        return f"{base}/#{kind}={urllib.parse.quote(iid, safe='')}" if iid else base + "/"
+
+    @staticmethod
+    def _bytes(n):
+        n = _num(n)
+        if n is None:
+            return "?"
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if abs(n) < 1000 or unit == "TB":
+                return f"{n:.0f} {unit}" if unit in ("B", "KB") or n >= 100 else f"{n:.1f} {unit}"
+            n /= 1000
+
+    @staticmethod
+    def _rate(n):
+        n = (_num(n) or 0) * 8
+        for unit in ("bit/s", "kbit/s", "Mbit/s", "Gbit/s"):
+            if n < 1000 or unit == "Gbit/s":
+                return f"{n:.0f} {unit}" if n >= 100 or unit == "bit/s" else f"{n:.1f} {unit}"
+            n /= 1000
+
+    @staticmethod
+    def _bar(pct, width=10):
+        pct = max(0.0, min(100.0, _num(pct) or 0))
+        full = round(pct / 100 * width)
+        return "▰" * full + "▱" * (width - full) + f" {pct:.0f}%"
+
+    def _help_card(self):
+        rows = [("/status", "what's down, offline or needs a look"), ("/host", "one machine: CPU, memory, disks, updates, VMs, containers"),
+                ("/service", "one service: state, response time, uptime, outages"), ("/players", "who's on your Minecraft servers"),
+                ("/containers", "Docker containers, stopped ones first"), ("/vms", "Proxmox VMs and LXCs"),
+                ("/backups", "last backup run and old backups"), ("/alerts", "the last alerts"),
+                ("/mute", "pause alerts (a host includes its services)"), ("/unmute", "turn them back on"),
+                ("/mutes", "what's paused"), ("/updates", "machines on an older version")]
+        return {"title": "What I can do", "color": self.PLUM,
+                "description": "\n".join(f"`{c}` {d}" for c, d in rows) +
+                               "\n\nTyped works too: `host pve`, `mute jellyfin 2h`, `unmute all`. Alerts come with Mute buttons."}
+
+    def _status_card(self):
+        txt = self._status_text()
+        lines = txt.split("\n")
+        bad = any(x.startswith("🔴") for x in lines)
+        warn = any(x.startswith("🟠") for x in lines)
+        card = {"title": lines[0].replace("**", ""), "description": "\n".join(lines[1:])[:4000] or "Nothing needs a look.",
+                "color": self.RED if bad else self.AMBER if warn else self.GREEN, "url": self._open_url(),
+                "buttons": [("Refresh", "refresh:status")]}
+        if bad or warn:
+            card["buttons"].insert(0, ("Mute all 1 h", "mute:*:1h"))
+        return card
+
+    def _host_card(self, hid):
+        m, st = self.items["hosts"][hid], self.host.get(hid) or {}
+        d = st.get("data") or {}
+        online = st.get("online")
+        dot = "🟢" if online else "🔴" if online is False else "⚪"
+        sub = [x for x in (d.get("os"), f"up {human_dur(d['uptime_s'])}" if d.get("uptime_s") else "", m.get("location")) if x]
+        f = []
+        if online:
+            if d.get("cpu_pct") is not None:
+                f.append(("CPU", self._bar(d["cpu_pct"]) + (f"\nload {d['load1']:.2f}" if _num(d.get("load1")) is not None else ""), True))
+            if d.get("mem_pct") is not None:
+                f.append(("Memory", self._bar(d["mem_pct"]) + f"\n{self._bytes(d.get('mem_used'))} of {self._bytes(d.get('mem_total'))}", True))
+            if _num(d.get("temp_c")) is not None:
+                f.append(("Temperature", f"{d['temp_c']:.0f} °C", True))
+            net = d.get("net") or {}
+            if net.get("rx") is not None:
+                f.append(("Network", f"↓ {self._rate(net['rx'])}\n↑ {self._rate(net.get('tx'))}", True))
+            disks = sorted([x for x in d.get("disks") or [] if isinstance(x, dict) and not x.get("alloc")], key=lambda x: -(_num(x.get("pct")) or 0))
+            if disks:
+                f.append(("Disks", "\n".join(f"`{str(x.get('mount'))[:22]}` {self._bar(x.get('pct'), 8)}" for x in disks[:5]), False))
+            g = d.get("guests") or []
+            if g:
+                f.append(("VMs and LXCs", f"{sum(1 for x in g if x.get('status') == 'running')} of {len(g)} running", True))
+            c = d.get("containers") or []
+            if c:
+                down = [x for x in c if x.get("state") != "running"]
+                f.append(("Containers", f"{len(c) - len(down)} of {len(c)} running" + (f"\nstopped: {', '.join((x.get('label') or x.get('name')) for x in down[:4])}" if down else ""), True))
+            u = d.get("updates") if isinstance(d.get("updates"), dict) else {}
+            if u:
+                f.append(("Updates", (f"{u.get('packages', 0)} waiting" + (f", {u['security']} security" if u.get("security") else "") if u.get("packages") else "up to date")
+                          + ("\n⚠️ needs a reboot" if u.get("reboot") else ""), True))
+            bad = [x for x in d.get("health") or [] if isinstance(x, dict) and x.get("ok") is False]
+            if bad:
+                f.append(("Health", "\n".join(f"⚠️ {x.get('name')}: {x.get('detail') or ''}" for x in bad[:5]), False))
+        else:
+            f.append(("Offline", f"{st.get('err') or 'No answer'}" + (f"\nsince <t:{int(st['since'])}:R>" if st.get("since") else ""), False))
+        if self.is_muted(hid):
+            f.append(("Alerts", f"🔕 paused until <t:{self.layout['mute'].get(hid) or self.layout['mute'].get('*')}:t>", True))
+        color = self.RED if online is False else self.AMBER if any(n in ("Health",) for n, _, _ in f) else self.GREEN if online else self.PLUM
+        return {"title": f"{dot} {m['name']}", "description": " · ".join(sub), "color": color, "url": self._open_url(hid, "host"),
+                "fields": f, "buttons": [("Mute 1 h", f"mute:{hid}:1h"), ("Mute 1 day", f"mute:{hid}:1d"), ("Refresh", f"refresh:host {hid}")]}
+
+    def _service_card(self, sid):
+        m, st = self.items["services"][sid], self.svc.get(sid) or {}
+        up = st.get("up")
+        dot = "🟢" if up else "🔴" if up is False else "⚪"
+        f = [("State", ("up" if up else "down" if up is False else "waiting") + (f" since <t:{int(st['since'])}:R>" if st.get("since") else ""), True)]
+        if up and st.get("ms") is not None:
+            f.append(("Response", f"{st['ms']:.0f} ms", True))
+        if up is False and st.get("err"):
+            f.append(("Error", str(st["err"])[:200], False))
+        now = int(time.time())
+        for label, span in (("24 h", 86400), ("7 days", 7 * 86400), ("30 days", 30 * 86400)):
+            r = self.store.q("SELECT AVG(up), COUNT(*) FROM checks WHERE sid=? AND ts>=?", (sid, now - span))
+            if r and r[0][1]:
+                f.append((f"Uptime {label}", f"{100 * r[0][0]:.2f}%", True))
+        info = st.get("info") or {}
+        if info.get("players") is not None:
+            f.append(("Players", f"{int(info['players'])} of {int(info.get('max') or 0)}" + (f"\n{info['version']}" if info.get("version") else ""), True))
+        if info.get("cert_days") is not None:
+            f.append(("Certificate", f"valid for {info['cert_days']:.0f} more days", True))
+        last = self.store.q("SELECT ts, title FROM events WHERE ref=? AND level!='ok' ORDER BY ts DESC LIMIT 1", (sid,))
+        if last:
+            f.append(("Last problem", f"<t:{last[0][0]}:R>: {last[0][1]}"[:200], False))
+        hid = self._service_host(sid)
+        sub = [x for x in (m.get("target"), f"on {self.items['hosts'][hid]['name']}" if hid else "", m.get("location")) if x]
+        if self.is_muted(sid):
+            f.append(("Alerts", "🔕 paused", True))
+        return {"title": f"{dot} {m['name']}", "description": " · ".join(sub), "fields": f, "url": self._open_url(sid, "service"),
+                "color": self.RED if up is False else self.GREEN if up else self.PLUM,
+                "buttons": [("Mute 1 h", f"mute:{sid}:1h"), ("Mute 1 day", f"mute:{sid}:1d"), ("Refresh", f"refresh:service {sid}")]}
+
+    def _players_card(self):
+        rows = []
+        for sid, m in self.items["services"].items():
+            if m.get("check") != "minecraft":
+                continue
+            st = self.svc.get(sid) or {}
+            info = st.get("info") or {}
+            if st.get("up"):
+                rows.append((-(info.get("players") or 0), f"🟢 **{m['name']}**: {int(info.get('players') or 0)} of {int(info.get('max') or 0)} online"
+                             + (f" · {info['version']}" if info.get("version") else "")))
+            else:
+                rows.append((1, f"🔴 **{m['name']}**: {'down' if st.get('up') is False else 'no data yet'}"))
+        if not rows:
+            return "No Minecraft checks set up. Add one with the check type Minecraft, or use + Add as service on a game server."
+        total = int(sum(-r[0] for r in rows if r[0] <= 0))
+        return {"title": f"🎮 {total} player{'s' if total != 1 else ''} online", "color": self.GREEN,
+                "description": "\n".join(x for _, x in sorted(rows)), "buttons": [("Refresh", "refresh:players")]}
+
+    def _containers_card(self, only=None):
+        parts, bad_total = [], 0
+        for hid, m in self.items["hosts"].items():
+            if only and hid != only:
+                continue
+            st = self.host.get(hid) or {}
+            c = [x for x in (st.get("data") or {}).get("containers") or [] if isinstance(x, dict)]
+            if not c:
+                continue
+            bad = [x for x in c if x.get("state") != "running" or x.get("health") == "unhealthy"]
+            bad_total += len(bad)
+            ok = [x for x in c if x not in bad]
+            line = f"**{m['name']}**: {len(ok)} of {len(c)} running"
+            for x in bad[:8]:
+                line += f"\n🔴 {x.get('label') or x.get('name')}: {x.get('health') if x.get('health') == 'unhealthy' else x.get('status') or x.get('state')}"
+            names = ", ".join((x.get("label") or x.get("name")) for x in sorted(ok, key=lambda x: -(_num(x.get("cpu_pct")) or 0))[:12])
+            if names:
+                line += f"\n🟢 {names}{'…' if len(ok) > 12 else ''}"
+            parts.append(line)
+        if not parts:
+            return "No containers seen. The agent lists them where it can read Docker."
+        return {"title": "🐳 Docker containers", "color": self.AMBER if bad_total else self.GREEN,
+                "description": "\n\n".join(parts)[:4000], "buttons": [("Refresh", f"refresh:containers {only or ''}".strip())]}
+
+    def _vms_card(self):
+        parts = []
+        for hid, m in self.items["hosts"].items():
+            g = (self.host.get(hid) or {}).get("data", {}).get("guests") or []
+            if not g:
+                continue
+            lines = [f"**{m['name']}**: {sum(1 for x in g if x.get('status') == 'running')} of {len(g)} running"]
+            for x in sorted(g, key=lambda x: (x.get("status") != "running", x.get("id") or 0))[:20]:
+                on = x.get("status") == "running"
+                lines.append(f"{'🟢' if on else '⚪'} `{x.get('id')}` {x.get('name') or ''}"
+                             + (f" · CPU {x.get('cpu_pct') or 0:.0f}% · {self._bytes(x.get('mem'))}" if on else f" · {x.get('status')}"))
+            parts.append("\n".join(lines))
+        if not parts:
+            return "No Proxmox node with the proxmox agent yet."
+        return {"title": "🖥️ VMs and LXCs", "color": self.PLUM, "description": "\n\n".join(parts)[:4000],
+                "buttons": [("Refresh", "refresh:vms")]}
+
+    def _backups_card(self):
+        parts, worst = [], self.GREEN
+        for hid, m in self.items["hosts"].items():
+            d = (self.host.get(hid) or {}).get("data") or {}
+            b = d.get("backups")
+            if not isinstance(b, dict):
+                continue
+            runs = sorted([r for r in b.get("runs") or [] if isinstance(r, dict) and r.get("end")], key=lambda r: -r["end"])
+            line = f"**{m['name']}**"
+            if runs:
+                r = runs[0]
+                line += f"\n{'✅' if r.get('ok') else '❌'} last run <t:{int(r['end'])}:R>" + ("" if r.get("ok") else f": {r.get('status')}")
+                if not r.get("ok"):
+                    worst = self.RED
+            old = stale_backups(d, time.time())
+            if old:
+                worst = self.AMBER if worst == self.GREEN else worst
+                line += "\n⚠️ no backup in 3+ days: " + ", ".join(str(g.get("name") or g.get("id")) for g, _ in old[:8])
+            elif b.get("latest"):
+                line += "\nevery running VM/LXC has a recent backup"
+            parts.append(line)
+        if not parts:
+            return "No backup info yet. It comes from the proxmox agent."
+        return {"title": "💾 Backups", "color": worst, "description": "\n\n".join(parts)[:4000]}
+
+    def _alerts_card(self):
+        rows = self.store.q("SELECT ts, level, title FROM events ORDER BY ts DESC LIMIT 12")
+        if not rows:
+            return "No alerts yet."
+        return {"title": "🔔 Last alerts", "color": self.PLUM,
+                "description": "\n".join(f"<t:{t}:R> {ti}" for t, lv, ti in rows)[:4000], "url": self._open_url()}
+
+    def _mutes_card(self):
+        now = time.time()
+        m = {k: v for k, v in self.layout["mute"].items() if v > now}
+        if not m:
+            return "Nothing is paused."
+        return {"title": "🔕 Paused", "color": self.PLUM,
+                "description": "\n".join(f"• {'everything' if k == '*' else self._item_name(k)} until <t:{v}:t> ({human_dur(v - now)} left)"
+                                         for k, v in m.items()),
+                "buttons": [(f"Unmute {('everything' if k == '*' else self._item_name(k))[:30]}", f"unmute:{k}") for k in list(m)[:4]]
+                           + [("Unmute all", "unmute:all")]}
 
     def discord_suggest(self, cmd, typed):
-        """Choices for the name field of /mute and /unmute while you type."""
+        """Choices for name fields while you type."""
         q, now = typed.strip().lower(), time.time()
+        kinds = {"host": ("hosts",), "containers": ("hosts",), "service": ("services",)}.get(cmd, ("hosts", "services"))
         with self.lock:
             muted = {k for k, v in self.layout["mute"].items() if v > now}
-            items = [("Everything", "*", "")]
+            items = [("Everything", "*", "")] if cmd in ("mute", "unmute") else []
             for kind, label in (("hosts", "host"), ("services", "service")):
+                if kind not in kinds:
+                    continue
                 for iid, m in self.items[kind].items():
+                    if cmd == "containers" and not (self.host.get(iid) or {}).get("data", {}).get("containers"):
+                        continue
                     loc = f" ({m['location']})" if self.probes and m.get("location") else ""
-                    items.append((f"{m.get('name') or iid}{loc}", iid, label))
+                    items.append((f"{m.get('name') or iid}{loc}", iid, label if len(kinds) > 1 else ""))
         if cmd == "unmute":
             items = [x for x in items if x[1] in muted] or items[:1]
         hits = [x for x in items if not q or q in x[0].lower() or q in x[1].lower()]
         hits.sort(key=lambda x: (not x[0].lower().startswith(q), x[1] != "*", x[2] != "host", x[0].lower()))
-        return [{"name": (f"{n} · {lab}" if lab else n)[:100] + (" · paused" if v in muted else ""), "value": v[:100]}
+        return [{"name": ((f"{n} · {lab}" if lab else n) + (" · paused" if v in muted else ""))[:100], "value": v[:100]}
                 for n, v, lab in hits[:25]]
 
     def _item_name(self, iid):
@@ -2989,7 +3305,9 @@ class Monitor:
         if not down and not off and not warn:
             head = f"✅ All good: {ns} service{'s' if ns != 1 else ''} up, {nh} host{'s' if nh != 1 else ''} online."
         else:
-            head = f"**{len(down)} down, {len(off)} offline, {len(warn)} to look at** ({ns} services, {nh} hosts)"
+            nsa, nha = len(self.items["services"]), len(self.items["hosts"])
+            head = (f"**{len(down)} down, {len(off)} offline, {len(warn)} to look at** "
+                    f"({nsa} service{'s' if nsa != 1 else ''}, {nha} host{'s' if nha != 1 else ''})")
         lines = [head] + off + down + warn[:10]
         if len(warn) > 10:
             lines.append(f"…and {len(warn) - 10} more")
