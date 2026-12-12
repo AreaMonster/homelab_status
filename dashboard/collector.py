@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.8"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.9"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
