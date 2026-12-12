@@ -46,7 +46,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.2"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.3"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -1305,7 +1305,7 @@ SLASH_COMMANDS = [
     {"name": "help", "description": "What the bot can do"},
 ]
 for _c in SLASH_COMMANDS:
-    _c.update(type=1, contexts=[0, 1, 2], integration_types=[0])
+    _c.update(type=1, contexts=[0, 1, 2], integration_types=[0, 1])
 
 
 class DiscordGateway:
@@ -1387,9 +1387,19 @@ class DiscordGateway:
         if t == "READY":
             self.app_id = (d.get("application") or {}).get("id")
             if not self.registered and self.app_id:
-                self._api("PUT", f"/applications/{self.app_id}/commands", SLASH_COMMANDS)
+                try:
+                    # guild and user install: as a user-installed app the commands show in DMs with the bot
+                    self._api("PUT", f"/applications/{self.app_id}/commands", SLASH_COMMANDS)
+                    note = ""
+                except urllib.error.HTTPError as e:
+                    if e.code != 400:
+                        raise
+                    self._api("PUT", f"/applications/{self.app_id}/commands",
+                              [{**c, "integration_types": [0]} for c in SLASH_COMMANDS])
+                    note = (" (only in servers: to get them in DMs too, turn on User Install in the Developer Portal "
+                            "under Installation, add the app to your account, and restart this)")
                 self.registered = True
-                log("Discord connected: slash commands /status /mute /unmute /mutes /updates /help are ready")
+                log("Discord connected: slash commands /status /mute /unmute /mutes /updates /help are ready" + note)
         elif t == "INTERACTION_CREATE":
             self._interaction(d)
         elif t == "MESSAGE_CREATE":

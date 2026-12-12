@@ -325,6 +325,8 @@ The dashboard server stays connected to Discord, so the bot answers right away. 
 - `/updates`: machines running an older version, with the command for each
 - `/help`
 
+**To get them in your DM with the bot**, Discord wants the app installed on your account too: in the [Developer Portal](https://discord.com/developers/applications), open your app, go to **Installation**, tick **User Install**, and save. Open the **Install Link** shown there, choose **Add to My Apps**, then restart the dashboard (`docker compose restart`). Without that, the commands show in the server you share with the bot.
+
 Typing them as plain messages works too: `status`, `mute pve 2h`, `mute all 30m`, `unmute all`. Only your own account (discord_user_id) can use them. If the commands don't show up after the first start, restart the Discord app (Ctrl+R on desktop). Set `discord_commands = false` under `[alerts]` to turn this off.
 
 If you'd rather have alerts in a channel than in DMs, a channel webhook is simpler. Open the channel's settings, go to **Integrations > Webhooks**, create one, and put its URL in `webhook_url`.
