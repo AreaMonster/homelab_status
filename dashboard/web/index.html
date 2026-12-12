@@ -217,6 +217,10 @@ button[aria-pressed=true].tog{background:var(--rose);border-color:var(--rose);co
 .attn{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .attn li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--crit);border-radius:10px;padding:8px 10px 8px 12px}
 .attn li.w{border-left-color:var(--warn)}
+.attn li{grid-template-columns:20px minmax(0,1fr) auto auto}
+.attn li.hid{opacity:.55}
+.attn .xh{color:var(--mute);padding:0 10px}
+#attnNote button{margin-left:6px;vertical-align:baseline}
 .attn li svg{width:16px;height:16px}
 .attn small{display:block;color:var(--mute);font-size:13px}
 #attnSec{margin-top:8px}
@@ -1186,8 +1190,13 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy
 document.addEventListener('click',e=>{if(e.target.closest('[data-updates]')){e.preventDefault();openUpdates();}});
 
 // ---------- needs attention: everything that's wrong, in one list at the top ----------
+// "Needs attention": each row can be hidden until it changes (saved on the server, or in this browser)
+let showHidden=false;
+const hiddenMap=()=>{if(full.can_edit&&!demo)return full.layout?.hidden||{};try{return JSON.parse(localStorage.getItem('homelab-dash-hidden')||'{}');}catch(_){return {};}};
+const rowKey=r=>r.key||((r.x?.id||r.name||'')+'|'+(r.sub||'').replace(/[\d.,]+/g,'#').replace(/·.*$/,'').trim());
+const rowSig=r=>r.sig??(r.x&&/down since/.test(r.sub||'')?'down '+r.x.since:(r.sub||''));
 function renderAttn(){
-  const S=state,rows=[];
+  const S=state,rows=[],upd=[];
   for(const l of (full.locations||[]))if(l.kind==='probe'&&l.last&&!l.ok&&(!loc||loc===l.name))rows.push({c:'c',name:l.name,sub:`Stopped reporting ${fmtDur(nowS()-l.last)} ago. Its items show "No data".`});
   for(const pt of (full.pterodactyl||[]))if(pt.error)rows.push({c:'w',name:'Pterodactyl',sub:`${pt.error.replace(/^Pterodactyl panel: /,'')}. Game servers show by container ID until this works.`});
   for(const x of S.services){if(x.stale)continue;
@@ -1202,17 +1211,29 @@ function renderAttn(){
     {const lr=(d.backups?.runs||[]).slice().sort((a,b)=>b.end-a.end)[0];if(lr&&!lr.ok)rows.push({c:'w',x:h,sub:`Last backup run failed: ${lr.status}`});
      const sg=d.backups?staleGuests(d):[];if(sg.length)rows.push({c:'w',x:h,sub:`No backup in over ${BACKUP_STALE/86400} days: ${sg.map(([g])=>g.name||g.id).slice(0,4).join(', ')}${sg.length>4?` and ${sg.length-4} more`:''}`});}
     for(const w of earlyWarnings(h))if(w.c)rows.push({c:'w',x:h,sub:w.t});
-    if(d.updates?.reboot)rows.push({c:'w',x:h,sub:`Needs a reboot: ${d.updates.reboot_why||'updates installed'}`});
-    if(d.updates?.security)rows.push({c:'w',x:h,sub:`${d.updates.security} security update${d.updates.security>1?'s':''} waiting${d.updates.packages>d.updates.security?`, ${d.updates.packages} updates in all`:''}`});}
+    if(d.updates?.reboot||d.updates?.security)upd.push({h,sec:d.updates.security||0,all:d.updates.packages||0,reboot:!!d.updates.reboot});}
+  if(upd.length){const sec=upd.filter(u=>u.sec),rb=upd.filter(u=>u.reboot);
+    rows.push({c:'w',key:'updates',name:sec.length?`Security updates waiting on ${sec.length} machine${sec.length>1?'s':''}`:`${rb.length} machine${rb.length>1?'s':''} need${rb.length>1?'':'s'} a reboot`,
+      sub:[sec.map(u=>`${u.h.name} (${u.sec})`).join(', '),rb.length&&sec.length?`reboot needed: ${rb.map(u=>u.h.name).join(', ')}`:sec.length?'':rb.map(u=>u.h.name).join(', ')].filter(Boolean).join(' · '),
+      sig:upd.map(u=>u.h.id+(u.sec?'s':'')+(u.reboot?'r':'')).sort().join(','),hosts:1});}
   {const od=full.versions?.outdated||[];if(od.length&&!demo||demo&&od.length)rows.push({c:'w',name:`${od.length} machine${od.length>1?'s':''} on an older version`,sub:`Newest is ${full.versions.latest}: ${od.map(r=>r.name).slice(0,4).join(', ')}${od.length>4?'…':''}`,upd:true});}
   for(const n of netList()){if(n.status==='down')rows.push({c:'c',name:netTitle(n),sub:'Down: every ping to the internet is lost.',net:n.site});
     else if(n.status==='warn')rows.push({c:'w',name:netTitle(n),sub:`Unstable: ${n.loss}% packet loss, ${fmtMs(n.ms)} latency right now.`,net:n.site});}
   for(const n of solList())if(n.status==='error')rows.push({c:'w',name:n.name,sub:`The inverter isn't answering: ${n.err||'no answer'}`,sol:n.site});
   if(full.mute_all)rows.unshift({c:'w',name:'All alerts are paused',sub:`Until ${fmtTime(full.mute_all,full.mute_all-nowS()>20*3600)}. Send the bot "unmute all" to turn them on again.`});
+  const HM=hiddenMap();for(const r of rows){r.k=rowKey(r);r.s=rowSig(r);r.hid=HM[r.k]===r.s;}
+  const vis=rows.filter(r=>!r.hid),hid=rows.filter(r=>r.hid),list=showHidden?rows:vis;
   $('#attnSec').hidden=!rows.length;
-  $('#attnNote').textContent=rows.length?`${rows.length} thing${rows.length>1?'s':''} to look at.`:'';
-  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':r.net!=null?`<button class="sm ghost" data-net="${esc(r.net)}">Show</button>`:r.sol!=null?`<button class="sm ghost" data-sol="${esc(r.sol)}">Show</button>`:''}</li>`).join('');
+  $('#attnNote').innerHTML=esc(vis.length?`${vis.length} thing${vis.length>1?'s':''} to look at.`:'Nothing new to look at.')+(hid.length?` <button class="sm ghost" id="attnTog">${showHidden?'Hide the hidden ones':`${hid.length} hidden, show`}</button>`:'');
+  $('#attn').innerHTML=list.map(r=>`<li class="${r.c==='w'?'w':''}${r.hid?' hid':''}" data-k="${esc(r.k)}" data-s="${esc(r.s)}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':r.net!=null?`<button class="sm ghost" data-net="${esc(r.net)}">Show</button>`:r.sol!=null?`<button class="sm ghost" data-sol="${esc(r.sol)}">Show</button>`:r.hosts?'<button class="sm ghost" data-gohosts>Show</button>':''}<button class="sm ghost xh" data-hide="${r.hid?0:1}" aria-label="${r.hid?'Show again':'Hide until it changes'}: ${esc(r.x?r.x.name:r.name)}" title="${r.hid?'Show again':'Hide until it changes'}">${r.hid?'Unhide':'Hide'}</button></li>`).join('');
 }
+document.addEventListener('click',async e=>{
+  if(e.target.closest('#attnTog')){showHidden=!showHidden;renderAttn();return;}
+  if(e.target.closest('[data-gohosts]')){$('#hosts')?.scrollIntoView({behavior:'smooth'});return;}
+  const b=e.target.closest('[data-hide]');if(!b)return;const li=b.closest('li'),on=b.dataset.hide==='1',key=li.dataset.k,sig=li.dataset.s;
+  if(full.can_edit&&!demo){b.disabled=true;try{await mgPost({op:'hide',key,sig,on});const L=full.layout=full.layout||{};L.hidden=L.hidden||{};if(on)L.hidden[key]=sig;else delete L.hidden[key];}catch(err){b.disabled=false;b.textContent=err.message;return;}}
+  else{const m=hiddenMap();if(on)m[key]=sig;else delete m[key];try{localStorage.setItem('homelab-dash-hidden',JSON.stringify(m));}catch(_){}}
+  renderAttn();});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-goto]');if(!b)return;
   const el=document.querySelector(`[data-id="${CSS.escape(b.dataset.goto)}"]`);if(!el)return;
   const cont=el.closest('[data-cont]');if(cont?.hidden){const g=cont.previousElementSibling?.querySelector('[data-grp]')?.dataset.grp;if(g!=null){collapsed.delete(g);saveCollapsed();render();return b.click();}}

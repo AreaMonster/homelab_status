@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.10"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.11"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -1969,7 +1969,7 @@ class Monitor:
         self._scan_seen = None
         self.nets = local_networks()
         self._layout_file = os.path.join(cfg["general"]["data_dir"], "layout.json")
-        self.layout = {"groups": [], "services": [], "hosts": [], "mute": {}, "public": []}
+        self.layout = {"groups": [], "services": [], "hosts": [], "mute": {}, "public": [], "hidden": {}}
         try:
             with open(self._layout_file) as f:
                 lay = json.load(f)
@@ -1977,6 +1977,7 @@ class Monitor:
                 self.layout[k] = [str(x) for x in lay.get(k) or []][:2000]
             self.layout["mute"] = {str(k): int(v) for k, v in (lay.get("mute") or {}).items() if _num(v)}
             self.layout["public"] = [str(x) for x in lay.get("public") or []][:2000]
+            self.layout["hidden"] = {str(k)[:300]: str(v)[:500] for k, v in (lay.get("hidden") or {}).items()}
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         self.alerter.muted = self.is_muted
@@ -2211,6 +2212,20 @@ class Monitor:
                 if req.get("on"):
                     pub.append(ident)
                 self.layout["public"] = pub
+                self._save_layout()
+            return {"ok": True}
+        if op == "hide":
+            # a "Needs attention" row the user has seen: hidden until its text (or signature) changes
+            key, sig = str(req.get("key") or "")[:300], str(req.get("sig") or "")[:500]
+            if not key:
+                raise ValueError("Nothing to hide.")
+            with self.lock:
+                hid = self.layout["hidden"]
+                hid.pop(key, None)
+                if req.get("on", True):
+                    hid[key] = sig
+                while len(hid) > 300:
+                    hid.pop(next(iter(hid)))
                 self._save_layout()
             return {"ok": True}
         if op == "mute":
@@ -3553,7 +3568,7 @@ class Monitor:
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
                 "can_edit": self.can_edit, "pterodactyl": self.ptero_state(), "versions": self.versions_state(), "mute_all": self._mute_until("*"), "auth": bool(self.cfg["general"]["password"]),
                 "internet": self.internet_state(), "solar": self.solar_state(),
-                "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
+                "layout": {k: self.layout[k] for k in ("groups", "services", "hosts", "hidden")}}
 
     # ---- Discord commands ----
     DUR_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)?$", re.I)
