@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.9"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.10"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -3929,7 +3929,7 @@ class Monitor:
                 line += f"\n🖥️ your lab draws {self._w(n['lab_w'])}: " + (
                     "fully covered by the sun right now" if n["pv"] >= n["lab_w"] else f"the sun covers {100 * n['pv'] / n['lab_w']:.0f}%")
             if n.get("e_total"):
-                line += f"\n🔆 {self._kwh(n['e_total'])} since it was installed"
+                line += f"\n🔆 {self._kwh(n['e_total'])} produced in total (inverter counter)"
             parts.append(line)
         return {"title": "☀️ Solar", "color": color, "description": "\n\n".join(parts)[:4000],
                 "url": self._open_url(L[0]["site"], "solar"), "buttons": [("Refresh", "refresh:solar")]}

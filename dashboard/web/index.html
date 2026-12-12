@@ -851,9 +851,10 @@ function renderSolar(){
   const L=solList();$('#solSec').hidden=!L.length;if(!L.length)return;
   $('#solNote').textContent='From your inverter, read on your home network every check.';
   $('#solList').innerHTML=L.map(n=>{const t=n.today||{},ok=n.status==='ok';
-    return `<article class="card sol"><div class="hd"><div><h3><a href="#" data-sol="${esc(n.site)}">${esc(n.name)}</a></h3><div class="meta">${locTag(n)}${esc(ok?(n.e_total?fmtKwh(n.e_total)+' since it was installed':''):n.err||'No data right now')}</div></div>${solPill(n)}</div>
+    return `<article class="card sol"><div class="hd"><div><h3><a href="#" data-sol="${esc(n.site)}">${esc(n.name)}</a></h3><div class="meta">${locTag(n)}${esc(ok?'live from the inverter':n.err||'No data right now')}</div></div>${solPill(n)}</div>
       <div class="solcard">${ok?flowHTML(n):'<p class="empty">No live reading right now.</p>'}
         <div class="sday"><b class="big">${esc(fmtKwh(t.pv))}</b><span>produced today${t.peak?`, peak ${esc(fmtW(t.peak))}`:''}${n.lab_w&&ok?` · your lab draws ${esc(fmtW(n.lab_w))}${n.pv>20?`, ${n.pv>=n.lab_w?'all of it':Math.round(100*n.pv/n.lab_w)+'%'} covered by the sun`:''}`:''}</span>
+          ${n.e_total?`<div class="split"><div class="lb"><span>Produced in total, by the inverter's own counter</span><span><b>${esc(fmtKwh(n.e_total))}</b></span></div></div>`:''}
           ${splitHTML(t,n.meter)}</div></div>
       <div class="chart" data-solc="${esc(n.site)}"></div>
       ${!custom?`<div class="ft" style="justify-content:space-between">${safeUrl(n.link)?`<a class="btn" style="min-height:36px;font-size:14px;padding:0 10px" href="${esc(safeUrl(n.link))}" target="_blank" rel="noopener">Inverter page</a>`:'<span></span>'}<button class="sm" data-sol="${esc(n.site)}">Details</button></div>`:''}</article>`;}).join('');
@@ -863,7 +864,7 @@ document.addEventListener('click',e=>{const a=e.target.closest('[data-sol]');if(
 async function openSolar(site,quiet){
   const n=(full.solar||[]).find(x=>x.site===site);if(!n)return;openDlg={kind:'solar',id:site};dlg.querySelector('.rng').hidden=false;
   $('#dlgTitle').innerHTML=esc(n.name)+' '+solPill(n);
-  $('#dlgSub').innerHTML=[n.location?'at '+esc(n.location):'',n.e_total?esc(fmtKwh(n.e_total))+' since it was installed':'',n.meter?'with a grid meter':'no grid meter: production only',safeUrl(n.link)?`<a href="${esc(safeUrl(n.link))}" target="_blank" rel="noopener">inverter page</a>`:''].filter(Boolean).join(' · ');
+  $('#dlgSub').innerHTML=[n.location?'at '+esc(n.location):'',n.meter?'with a grid meter':'no grid meter: production only',safeUrl(n.link)?`<a href="${esc(safeUrl(n.link))}" target="_blank" rel="noopener">inverter page</a>`:''].filter(Boolean).join(' · ');
   const body=$('#dlgBody');if(!quiet)body.innerHTML='<p class="empty">Loading…</p>';openDialog();
   let h,D={};
   try{[h,D]=await Promise.all([history('solar',site),detail('solar',site).catch(()=>({}))]);}catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
@@ -872,7 +873,7 @@ async function openSolar(site,quiet){
   const pct=(a,b)=>b?Math.round(100*a/b)+'%':'–';
   const mx=Math.max(1,...days.map(d=>d.pv||0));
   body.innerHTML=`<div class="solcard">${n.status==='ok'?flowHTML(n):''}<div class="sday"><b class="big">${esc(fmtKwh(t.pv))}</b><span>produced today${t.peak?`, peak ${esc(fmtW(t.peak))}`:''}</span>${splitHTML(t,n.meter)}</div></div><div class="kpis">
-      ${kpi(fmtKwh(W.pv),'produced, last 7 days')}${kpi(fmtKwh(M.pv),'produced, last 30 days')}
+      ${kpi(fmtKwh(W.pv),'produced, last 7 days')}${n.e_total?kpi(fmtKwh(n.e_total),'produced in total (inverter counter)'):''}${kpi(fmtKwh(M.pv),'produced, last 30 days')}
       ${n.meter?kpi(pct(M.pv-M.sell,M.pv),'of your solar used at home (30 days)')+kpi(pct(M.load-M.buy,M.load),'of your use covered by solar (30 days)')+kpi(fmtKwh(M.sell),'sold to the grid (30 days)'):''}
     </div>
     <div class="dsec"><div class="chart" id="sPw"></div></div>
