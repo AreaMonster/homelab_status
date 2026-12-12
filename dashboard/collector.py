@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.6"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.7"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -649,25 +649,46 @@ def check_ping(s):
 # Solar: a Fronius inverter's local Solar API (read only, no cloud, no key)
 # --------------------------------------------------------------------------
 
+def _fronius_site(body):
+    """The "Site" block, from the Solar API or from the GEN24 web page's own status feed."""
+    j = json.loads(body)
+    if isinstance(j, dict) and isinstance(j.get("Body"), dict):
+        return j["Body"]["Data"]["Site"]
+    site = j.get("site") or j.get("Site") if isinstance(j, dict) else None
+    if not isinstance(site, dict):
+        raise KeyError("site")
+    return site
+
+
 def read_fronius(url, timeout=6):
-    """Power now (W) and energy (Wh) from GetPowerFlowRealtimeData. grid > 0 means buying from the grid."""
-    try:
-        _, body = http_get(url.rstrip("/") + "/solar_api/v1/GetPowerFlowRealtimeData.fcgi", timeout)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise ValueError("The inverter has no Solar API at this address. On a GEN24, turn it on in the inverter's "
-                             "web page under Communication > Solar API.") from None
-        raise
-    try:
-        site = json.loads(body)["Body"]["Data"]["Site"]
-    except (ValueError, KeyError, TypeError):
-        raise ValueError("The inverter answered, but not with Solar API data. Check the address.") from None
+    """Power now (W) and energy (Wh). grid > 0 means buying from the grid.
+
+    Tries the official Solar API first. A GEN24 has it off until someone logs in to
+    the inverter and turns it on, so then it falls back to the feed the inverter's
+    own start page uses, which needs no login."""
+    base, site, last = url.rstrip("/"), None, None
+    for path in ("/solar_api/v1/GetPowerFlowRealtimeData.fcgi", "/status/powerflow"):
+        try:
+            _, body = http_get(base + path, timeout)
+            site = _fronius_site(body)
+            break
+        except urllib.error.HTTPError as e:
+            last = e
+        except (ValueError, KeyError, TypeError) as e:
+            last = e
+    if site is None:
+        if isinstance(last, urllib.error.HTTPError) and last.code in (401, 403, 404):
+            raise ValueError("The inverter doesn't share its data at this address. On a GEN24, turn on "
+                             "Communication > Solar API in the inverter's web page.") from None
+        if isinstance(last, (ValueError, KeyError, TypeError)):
+            raise ValueError("The inverter answered, but not with power data. Check the address.") from None
+        raise last
     n = lambda k: _num(site.get(k))  # noqa: E731
-    load = n("P_Load")
-    return {"pv": max(0.0, n("P_PV") or 0.0), "grid": n("P_Grid"), "load": None if load is None else abs(load),
+    load, grid = n("P_Load"), n("P_Grid")
+    meter = (site.get("Meter_Location") or site.get("MLoc")) not in (None, "unknown") and grid is not None
+    return {"pv": max(0.0, n("P_PV") or 0.0), "grid": grid, "load": None if load is None else abs(load),
             "akku": n("P_Akku"), "e_day": n("E_Day"), "e_year": n("E_Year"), "e_total": n("E_Total"),
-            "autonomy": n("rel_Autonomy"), "selfcons": n("rel_SelfConsumption"),
-            "meter": site.get("Meter_Location") not in (None, "unknown") and n("P_Grid") is not None}
+            "autonomy": n("rel_Autonomy"), "selfcons": n("rel_SelfConsumption"), "meter": meter or grid is not None}
 
 
 def _fmt_ms(v):

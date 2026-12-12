@@ -268,7 +268,7 @@ Settings go under `[internet]` in config.toml, all optional:
 
 The probe at home can read a Fronius inverter (GEN24, Tauro, or a Symo/Primo with a Datamanager) through its local Solar API. It only reads, needs no account or key, and doesn't use the cloud.
 
-1. On a GEN24 or Tauro, turn the API on first: open the inverter's web page (its IP in a browser), log in, go to **Communication > Solar API** and switch it on. Older Datamanager models have it on already.
+1. If you can, turn the official API on: open the inverter's web page (its IP in a browser), log in, go to **Communication > Solar API** and switch it on. Older Datamanager models have it on already. If you can't log in (the installer has the password), it usually works anyway: a GEN24 then gets read through the same data feed its own start page shows without a login.
 2. Add this to the probe's config.toml and restart it with `docker compose restart`:
 
 ```toml
