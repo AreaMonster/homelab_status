@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.7"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.8"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -667,7 +667,7 @@ def read_fronius(url, timeout=6):
     the inverter and turns it on, so then it falls back to the feed the inverter's
     own start page uses, which needs no login."""
     base, site, last = url.rstrip("/"), None, None
-    for path in ("/solar_api/v1/GetPowerFlowRealtimeData.fcgi", "/status/powerflow"):
+    for path in ("/solar_api/v1/GetPowerFlowRealtimeData.fcgi", "/api/status/powerflow", "/status/powerflow"):
         try:
             _, body = http_get(base + path, timeout)
             site = _fronius_site(body)
