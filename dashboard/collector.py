@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.11"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.12"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -4460,7 +4460,7 @@ def make_handler(mon, cfg):
             with os.fdopen(fd, "wb") as f:
                 f.write(secret)
     sess_key = hmac.new(secret, pw.encode(), hashlib.sha256).digest()
-    login_fails = deque(maxlen=50)
+    login_fails = {}   # address -> times of recent wrong passwords (per address, so strangers can't lock you out)
     login_lock = threading.Lock()
     STATIC = {"/sw.js": ("sw.js", "text/javascript; charset=utf-8"), "/offline.html": ("offline.html", "text/html; charset=utf-8"),
               "/icons/icon-192.png": ("icons/icon-192.png", "image/png"), "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
@@ -4533,14 +4533,19 @@ def make_handler(mon, cfg):
             if not pw:
                 return self._send(303, b"", "text/plain", {"Location": nxt})
             now = time.time()
+            who = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
             with login_lock:
-                recent = [t for t in login_fails if now - t < 600]
+                for k in [k for k, v in login_fails.items() if not v or now - v[-1] > 600]:
+                    login_fails.pop(k, None)
+                recent = [t for t in login_fails.get(who, []) if now - t < 600]
             if len(recent) >= 10:
                 return self._login_page(429, nxt, "Too many wrong passwords. Wait a few minutes and try again.")
             given = form.get("password", [""])[0]
+            if pw == pw.strip():
+                given = given.strip()   # phone keyboards and autofill sometimes add a space
             if not hmac.compare_digest(given.encode(), pw.encode()):
                 with login_lock:
-                    login_fails.append(now)
+                    login_fails.setdefault(who, []).append(now)
                 time.sleep(1)
                 log(f"wrong password on the login page from {self.headers.get('X-Forwarded-For') or self.client_address[0]}")
                 return self._login_page(401, nxt, "That password isn't right.")
