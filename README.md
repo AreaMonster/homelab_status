@@ -316,15 +316,16 @@ Alerts arrive as colored cards: red for down, amber for warnings and green for r
 
 ### Commands
 
-DM the bot and it answers (the dashboard server reads your DMs every few seconds; only your own messages count):
+The dashboard server stays connected to Discord, so the bot answers right away. In your DM with the bot, type `/` and pick one:
 
-- `status`: what's down, offline or needs a look
-- `mute pve 2h`, `mute jellyfin 30m`, `mute all 1d`: pause alerts. A muted host also mutes the services on it. Without a time it's 1 hour.
-- `unmute pve`, `unmute all`
-- `mutes`: what's paused and for how long
-- `updates`: machines running an older version, with the command for each
+- `/status`: what's down, offline or needs a look
+- `/mute`: pause alerts. Start typing a host or service name and pick it from the list, or pick "Everything", then choose how long (1 hour if you leave it out). A muted host also mutes the services on it.
+- `/unmute`: turn them back on (the list shows what's paused)
+- `/mutes`: what's paused and for how long
+- `/updates`: machines running an older version, with the command for each
+- `/help`
 
-Set `discord_commands = false` under `[alerts]` to turn this off.
+Typing them as plain messages works too: `status`, `mute pve 2h`, `mute all 30m`, `unmute all`. Only your own account (discord_user_id) can use them. If the commands don't show up after the first start, restart the Discord app (Ctrl+R on desktop). Set `discord_commands = false` under `[alerts]` to turn this off.
 
 If you'd rather have alerts in a channel than in DMs, a channel webhook is simpler. Open the channel's settings, go to **Integrations > Webhooks**, create one, and put its URL in `webhook_url`.
 

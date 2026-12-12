@@ -25,6 +25,7 @@ import hmac
 import ipaddress
 import json
 import os
+import random
 import re
 import smtplib
 import socket
@@ -45,7 +46,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12"   # bump together with agent/agent.py and the VERSION file on every release
+VERSION = "2026.12.12.2"   # bump together with agent/agent.py and the VERSION file on every release
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 
@@ -1133,41 +1134,6 @@ class Alerter:
             body["message_reference"] = {"message_id": ref_id, "fail_if_not_exists": False}
         self._post(f"{self._discord_base()}/channels/{self._discord_dm()}/messages", body, self._discord_hdr())
 
-    def discord_poll(self, handle, every=8):
-        """Read your DMs to the bot and answer commands (status, mute…). Polling the DM
-        channel needs no gateway connection and no privileged intents."""
-        me, last, fails = str(self.a["discord_user_id"]).strip(), None, 0
-        while True:
-            try:
-                q = f"?limit=20&after={last}" if last else "?limit=1"
-                req = urllib.request.Request(f"{self._discord_base()}/channels/{self._discord_dm()}/messages{q}",
-                                             headers=self._discord_hdr())
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    msgs = json.loads(r.read())
-                if last is None:
-                    last = msgs[0]["id"] if msgs else "0"   # start from now: don't answer old messages
-                else:
-                    for m in sorted(msgs, key=lambda m: int(m["id"])):
-                        last = m["id"]
-                        if str((m.get("author") or {}).get("id")) != me or not (m.get("content") or "").strip():
-                            continue
-                        try:
-                            answer = handle(m["content"].strip())
-                        except ValueError as e:
-                            answer = str(e)
-                        except Exception as e:  # noqa: BLE001
-                            answer = f"That didn't work: {_short_err(e)}"
-                        if answer:
-                            self.discord_reply(answer, m["id"])
-                if fails >= 3:
-                    log("Discord commands work again")
-                fails = 0
-            except Exception as e:  # noqa: BLE001
-                fails += 1
-                if fails == 3:
-                    log(f"can't read Discord DMs for commands: {_short_err(e)}. Retrying.")
-            time.sleep(every if fails < 3 else 60)
-
     def _webhook(self, level, title, body):
         url = self.a["webhook_url"]
         host = urllib.parse.urlparse(url).hostname or ""
@@ -1205,87 +1171,245 @@ class Alerter:
             s.send_message(msg)
 
 
-def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=443, tls=True):
-    """Log the bot in to Discord's gateway once and return its username.
+class WebSocket:
+    """A small WebSocket client (standard library only), enough for Discord's gateway."""
 
-    Discord only lets a bot send messages after it has connected to the gateway
-    at least once. This is a minimal WebSocket client (standard library only)
-    that does that handshake, then disconnects.
-    """
-    raw = socket.create_connection((host, port), timeout=timeout)
-    s = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if tls else raw
-    key = base64.b64encode(os.urandom(16)).decode()
-    s.sendall((f"GET /?v=10&encoding=json HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
-               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
-               f"User-Agent: {UA}\r\n\r\n").encode())
-    buf = b""
-    while b"\r\n\r\n" not in buf:
-        chunk = s.recv(4096)
-        if not chunk:
-            raise ConnectionError("gateway closed during handshake")
-        buf += chunk
-    head, buf = buf.split(b"\r\n\r\n", 1)
-    if b" 101 " not in head.split(b"\r\n", 1)[0]:
-        raise ConnectionError("gateway refused the WebSocket upgrade")
+    def __init__(self, host, port=443, tls=True, path="/?v=10&encoding=json", timeout=15):
+        raw = socket.create_connection((host, port), timeout=timeout)
+        self.s = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if tls else raw
+        self.buf, self.lock = b"", threading.Lock()
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                        f"User-Agent: {UA}\r\n\r\n").encode())
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.s.recv(4096)
+            if not chunk:
+                raise ConnectionError("gateway closed during handshake")
+            self.buf += chunk
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise ConnectionError("gateway refused the WebSocket upgrade")
 
-    def read_exact(n):
-        nonlocal buf
-        while len(buf) < n:
-            chunk = s.recv(65536)
+    def settimeout(self, t):
+        self.s.settimeout(t)
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            chunk = self.s.recv(65536)
             if not chunk:
                 raise ConnectionError("gateway closed the connection")
-            buf += chunk
-        out, buf = buf[:n], buf[n:]
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
         return out
 
-    def recv_msg():
+    def recv(self):
         data = b""
         while True:
-            b1, b2 = read_exact(2)
+            b1, b2 = self._read(2)
             ln = b2 & 0x7F
             if ln == 126:
-                ln = int.from_bytes(read_exact(2), "big")
+                ln = int.from_bytes(self._read(2), "big")
             elif ln == 127:
-                ln = int.from_bytes(read_exact(8), "big")
-            mask = read_exact(4) if b2 & 0x80 else None
-            payload = read_exact(ln)
+                ln = int.from_bytes(self._read(8), "big")
+            mask = self._read(4) if b2 & 0x80 else None
+            payload = self._read(ln)
             if mask:
                 payload = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
             op = b1 & 0x0F
             if op == 8:
                 code = int.from_bytes(payload[:2], "big") if len(payload) >= 2 else 0
-                reason = {4004: "the bot token is wrong"}.get(code, payload[2:].decode("utf-8", "replace"))
-                raise ConnectionError(f"gateway closed ({code}): {reason}")
-            if op in (9, 10):
+                e = ConnectionError(f"gateway closed ({code}): " + {4004: "the bot token is wrong"}.get(
+                    code, payload[2:].decode("utf-8", "replace")))
+                e.code = code
+                raise e
+            if op == 9:
+                self.send(payload, op=10)   # ping -> pong
+                continue
+            if op == 10:
                 continue
             data += payload
             if b1 & 0x80:
                 return json.loads(data)
 
-    def send_msg(obj, op=1):
+    def send(self, obj, op=1):
         payload = json.dumps(obj).encode() if op == 1 else obj
-        mask = os.urandom(4)
-        ln = len(payload)
-        hdr = bytes([0x80 | op]) + (bytes([0x80 | ln]) if ln < 126 else bytes([0x80 | 126]) + ln.to_bytes(2, "big"))
-        s.sendall(hdr + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(payload)))
+        mask, ln = os.urandom(4), len(payload)
+        if ln < 126:
+            hdr = bytes([0x80 | op, 0x80 | ln])
+        elif ln < 65536:
+            hdr = bytes([0x80 | op, 0x80 | 126]) + ln.to_bytes(2, "big")
+        else:
+            hdr = bytes([0x80 | op, 0x80 | 127]) + ln.to_bytes(8, "big")
+        with self.lock:
+            self.s.sendall(hdr + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(payload)))
 
+    def close(self):
+        try:
+            self.send((1000).to_bytes(2, "big"), op=8)
+        except OSError:
+            pass
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+
+def discord_gateway_identify(token, timeout=15, host="gateway.discord.gg", port=443, tls=True):
+    """Log the bot in to Discord's gateway once and return its username.
+    Discord only lets a bot send messages after it has connected to the gateway at least once."""
+    ws = WebSocket(host, port, tls, timeout=timeout)
     try:
-        hello = recv_msg()
+        hello = ws.recv()
         if hello.get("op") != 10:
             raise ConnectionError("unexpected first message from the gateway")
-        send_msg({"op": 2, "d": {"token": token, "intents": 0,
-                                 "properties": {"os": "linux", "browser": UA, "device": UA}}})
+        ws.send({"op": 2, "d": {"token": token, "intents": 0,
+                                "properties": {"os": "linux", "browser": UA, "device": UA}}})
         while True:
-            m = recv_msg()
+            m = ws.recv()
             if m.get("t") == "READY":
                 u = m["d"]["user"]
                 return u.get("global_name") or u.get("username", "bot")
     finally:
+        ws.close()
+
+
+DURATIONS = [("15 minutes", "15m"), ("30 minutes", "30m"), ("1 hour", "1h"), ("2 hours", "2h"), ("6 hours", "6h"),
+             ("12 hours", "12h"), ("1 day", "1d"), ("3 days", "3d"), ("1 week", "7d")]
+SLASH_COMMANDS = [
+    {"name": "status", "description": "What's down, offline or needs a look"},
+    {"name": "mute", "description": "Pause alerts for a host, a service or everything",
+     "options": [{"type": 3, "name": "what", "description": "Start typing a name", "required": True, "autocomplete": True},
+                 {"type": 3, "name": "for", "description": "How long (1 hour if left out)",
+                  "choices": [{"name": n, "value": v} for n, v in DURATIONS]}]},
+    {"name": "unmute", "description": "Turn alerts back on",
+     "options": [{"type": 3, "name": "what", "description": "What to unmute, or everything", "required": True, "autocomplete": True}]},
+    {"name": "mutes", "description": "What's paused, and for how long"},
+    {"name": "updates", "description": "Machines running an older version, with the command for each"},
+    {"name": "help", "description": "What the bot can do"},
+]
+for _c in SLASH_COMMANDS:
+    _c.update(type=1, contexts=[0, 1, 2], integration_types=[0])
+
+
+class DiscordGateway:
+    """Stays connected to Discord so slash commands and DMs get answered right away.
+    Only interactions and DMs are received (no privileged intents needed)."""
+
+    def __init__(self, mon, host="gateway.discord.gg", port=443, tls=True):
+        self.mon, self.a = mon, mon.cfg["alerts"]
+        self.token, self.me = self.a["discord_bot_token"], str(self.a["discord_user_id"]).strip()
+        self.host, self.port, self.tls = host, port, tls
+        self.seq, self.registered, self.app_id = None, False, None
+
+    def _api(self, method, path, body=None):
+        al = self.mon.alerter
+        req = urllib.request.Request(al._discord_base() + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json", **al._discord_hdr()})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+
+    def run(self):
+        delay = 5
+        while True:
+            t0 = time.time()
+            try:
+                self._session()
+            except Exception as e:  # noqa: BLE001
+                if getattr(e, "code", None) in (4004, 4010, 4011, 4012, 4013, 4014):
+                    log(f"Discord commands stopped: {e}")
+                    return
+                if time.time() - t0 > 120:
+                    delay = 5
+                else:
+                    log(f"Discord connection dropped ({_short_err(e)}), reconnecting in {delay} s")
+                    delay = min(delay * 2, 300)
+            time.sleep(delay)
+
+    def _session(self):
+        ws = WebSocket(self.host, self.port, self.tls)
+        stop = threading.Event()
         try:
-            send_msg((1000).to_bytes(2, "big"), op=8)
-        except OSError:
-            pass
-        s.close()
+            hello = ws.recv()
+            interval = hello["d"]["heartbeat_interval"] / 1000
+            ws.settimeout(interval + 30)
+
+            def beat():
+                if stop.wait(interval * random.random()):
+                    return
+                while not stop.is_set():
+                    try:
+                        ws.send({"op": 1, "d": self.seq})
+                    except OSError:
+                        return
+                    if stop.wait(interval):
+                        return
+            threading.Thread(target=beat, daemon=True).start()
+            ws.send({"op": 2, "d": {"token": self.token, "intents": 1 << 12,   # DIRECT_MESSAGES
+                                    "properties": {"os": "linux", "browser": UA, "device": UA}}})
+            while True:
+                m = ws.recv()
+                op = m.get("op")
+                if m.get("s") is not None:
+                    self.seq = m["s"]
+                if op == 1:
+                    ws.send({"op": 1, "d": self.seq})
+                elif op in (7, 9):
+                    return   # Discord asks for a new connection
+                elif op == 0:
+                    try:
+                        self._dispatch(m.get("t"), m.get("d") or {})
+                    except Exception as e:  # noqa: BLE001
+                        log(f"Discord command failed: {_short_err(e)}")
+        finally:
+            stop.set()
+            ws.close()
+
+    def _dispatch(self, t, d):
+        if t == "READY":
+            self.app_id = (d.get("application") or {}).get("id")
+            if not self.registered and self.app_id:
+                self._api("PUT", f"/applications/{self.app_id}/commands", SLASH_COMMANDS)
+                self.registered = True
+                log("Discord connected: slash commands /status /mute /unmute /mutes /updates /help are ready")
+        elif t == "INTERACTION_CREATE":
+            self._interaction(d)
+        elif t == "MESSAGE_CREATE":
+            a = d.get("author") or {}
+            if d.get("guild_id") or a.get("bot") or str(a.get("id")) != self.me or not (d.get("content") or "").strip():
+                return
+            self.mon.alerter.discord_reply(self._run(d["content"].strip()), d.get("id"))
+
+    def _run(self, text):
+        try:
+            return self.mon.discord_command(text)
+        except ValueError as e:
+            return str(e)
+
+    def _interaction(self, d):
+        user = (d.get("member") or {}).get("user") or d.get("user") or {}
+        cb = f"/interactions/{d['id']}/{d['token']}/callback"
+        data = d.get("data") or {}
+        opts = {o.get("name"): o for o in data.get("options") or []}
+        private = 64 if d.get("guild_id") else 0   # in a server, only you see the answer
+        if d.get("type") == 4:   # autocomplete while typing a name
+            focused = next((o for o in opts.values() if o.get("focused")), {})
+            choices = self.mon.discord_suggest(data.get("name"), str(focused.get("value") or ""))
+            return self._api("POST", cb, {"type": 8, "data": {"choices": choices}})
+        if d.get("type") != 2:
+            return
+        if str(user.get("id")) != self.me:
+            return self._api("POST", cb, {"type": 4, "data": {"content": "Only the owner of this homelab can use these.", "flags": 64}})
+        name = data.get("name")
+        text = name
+        if name == "mute":
+            text = f"mute {opts.get('what', {}).get('value', '')} {opts.get('for', {}).get('value', '1h')}"
+        elif name == "unmute":
+            text = f"unmute {opts.get('what', {}).get('value', '')}"
+        self._api("POST", cb, {"type": 4, "data": {"content": self._run(text)[:1990], "flags": private,
+                                                   "allowed_mentions": {"parse": []}}})
 
 
 # --------------------------------------------------------------------------
@@ -2740,9 +2864,10 @@ class Monitor:
         url = self.cfg["alerts"].get("dashboard_url") or ""
         with self.lock:
             if cmd in ("help", "?", "commands"):
-                return ("**Commands**\n`status`: what's down or needs a look\n`mute <name> [30m|2h|1d]`: pause alerts "
-                        "(default 1 hour; `mute all 2h` pauses everything)\n`unmute <name|all>`\n`mutes`: what's paused\n"
-                        "`updates`: machines running an older version")
+                return ("**Commands** (type `/` to pick one, or just write them)\n`/status`: what's down or needs a look\n"
+                        "`/mute`: pause alerts for a host, a service or everything (a host includes its services)\n"
+                        "`/unmute`: turn them back on\n`/mutes`: what's paused\n`/updates`: machines running an older version\n"
+                        "Typed works too: `mute pve 2h`, `mute all 30m`, `unmute all`.")
             if cmd in ("status", "s", "st"):
                 return self._status_text() + (f"\n{url}" if url else "")
             if cmd in ("mutes", "muted", "paused"):
@@ -2778,6 +2903,23 @@ class Monitor:
             if cmd in ("updates", "update", "versions"):
                 return self._updates_text()
         return "I don't know that one. Send `help` for the commands."
+
+    def discord_suggest(self, cmd, typed):
+        """Choices for the name field of /mute and /unmute while you type."""
+        q, now = typed.strip().lower(), time.time()
+        with self.lock:
+            muted = {k for k, v in self.layout["mute"].items() if v > now}
+            items = [("Everything", "*", "")]
+            for kind, label in (("hosts", "host"), ("services", "service")):
+                for iid, m in self.items[kind].items():
+                    loc = f" ({m['location']})" if self.probes and m.get("location") else ""
+                    items.append((f"{m.get('name') or iid}{loc}", iid, label))
+        if cmd == "unmute":
+            items = [x for x in items if x[1] in muted] or items[:1]
+        hits = [x for x in items if not q or q in x[0].lower() or q in x[1].lower()]
+        hits.sort(key=lambda x: (not x[0].lower().startswith(q), x[1] != "*", x[2] != "host", x[0].lower()))
+        return [{"name": (f"{n} · {lab}" if lab else n)[:100] + (" · paused" if v in muted else ""), "value": v[:100]}
+                for n, v, lab in hits[:25]]
 
     def _item_name(self, iid):
         for kind in KINDS:
@@ -3462,8 +3604,7 @@ def main():
     threading.Thread(target=mon.run, daemon=True).start()
     a = cfg["alerts"]
     if a.get("discord_bot_token") and a.get("discord_user_id") and a.get("discord_commands", True):
-        threading.Thread(target=mon.alerter.discord_poll, args=(mon.discord_command,), daemon=True).start()
-        log("Discord commands: DM the bot `help`")
+        threading.Thread(target=DiscordGateway(mon).run, daemon=True).start()
     log(f"Homelab dashboard on http://{cfg['general']['listen']}  ({counts}; "
         f"{len(cfg['probes'])} probe{'s' if len(cfg['probes']) != 1 else ''}; "
         f"alerts: {', '.join(mon.alerter.channels()) or 'none'})")
