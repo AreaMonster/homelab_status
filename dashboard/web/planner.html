@@ -62,6 +62,12 @@ nav.tabs a[aria-current]{color:var(--ink);border-color:var(--rose)}
 .dev .led{flex:none;width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 6px var(--ok)}
 .dev.planned .led{background:var(--dusk);box-shadow:none}
 .dev.wish .led{background:none;border:1px solid var(--dusk);box-shadow:none}
+.dev .led.live,.box .led.live{box-shadow:0 0 6px currentColor;background:currentColor;border:0}
+.dev .led.live.down,.box .led.live.down{animation:blink 1s steps(2,start) infinite}
+@keyframes blink{to{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.dev .led.live.down,.box .led.live.down{animation:none}}
+.livenote{display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center;color:var(--mute);font-size:14px;margin:10px 0 0}
+.livenote i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:0}
 .dev .dec{flex:1;display:flex;gap:3px;justify-content:flex-end;align-items:center;height:100%;padding:4px 0;overflow:hidden}
 .p{flex:none;width:9px;height:8px;background:#0d090f;border-radius:1px;box-shadow:inset 0 1px #000,0 1px #ffffff1f}
 .pp{display:grid;grid-auto-flow:column;grid-template-rows:repeat(2,8px);gap:3px}
@@ -182,6 +188,7 @@ button[aria-pressed=true]{border-color:var(--rose);color:var(--rose)}
     <div class="rackgrid">
       <div>
         <div class="palette" id="rackTabs"></div>
+        <p class="livenote" id="liveNote" hidden></p>
         <div class="rackhead">
           <input id="rackName" aria-label="Rack name">
           <label style="display:flex;align-items:center;gap:6px">Size (U)<input id="rackU" type="number" min="1" max="52"></label>
@@ -396,6 +403,40 @@ function render(){
   if(view==='services')renderSvc();
   if(view==='power')renderPower();
 }
+// ---- live status from the dashboard (only when the planner is served by it) ----
+let LIVE=null,liveTimer=null;
+const LIVE_COL={ok:'#2fd36b',warn:'#fbb315',down:'#ff4d5e',unk:'#8f7aa8'};
+function liveHost(d){if(!LIVE||!d||d.host==='-')return null;const H=(LIVE.hosts||[]).filter(h=>h.kind!=='none');
+  if(d.host)return H.find(h=>h.id===d.host)||null;
+  const ip=(d.ip||'').trim();if(ip){const m=H.find(h=>h.addr===ip);if(m)return m;}
+  const n=(d.name||'').trim().toLowerCase();return n?H.find(h=>h.name.toLowerCase()===n)||null:null;}
+function liveInfo(d){const h=liveHost(d);if(!h)return null;const x=h.data||{},bits=[];
+  let st=h.stale?'unk':h.online===false?'down':h.online===true?'ok':'unk';
+  if(st==='ok'){const why=[];for(const k of x.disks||[])if(!k.alloc&&k.pct>=(h.disk_warn||90))why.push(`${k.mount} ${Math.round(k.pct)}% full`);
+    for(const k of x.health||[])if(k.ok===false)why.push(k.name);if(x.temp_c!=null&&x.temp_c>=(h.temp_warn||80))why.push(`${Math.round(x.temp_c)} °C`);
+    if(why.length){st='warn';bits.push(why.join(', '));}}
+  if(x.cpu_pct!=null&&st!=='down')bits.push(`CPU ${Math.round(x.cpu_pct)}%`);if(x.mem_pct!=null&&st!=='down')bits.push(`memory ${Math.round(x.mem_pct)}%`);
+  if(h.watts!=null)bits.push(`${Math.round(h.watts)} W now`);
+  const word={ok:'online',warn:'needs a look',down:'offline',unk:'no data'}[st];
+  return{st,h,watts:h.watts,tip:`${h.name}: ${word}${bits.length?' · '+bits.join(' · '):''}`};}
+const ledColor=dv=>{const L=liveInfo(dv);return L?LIVE_COL[L.st]:dv?.status==='owned'?'#8fe3c0':'#8f7aa8';};
+const ledHTML=d=>{const L=liveInfo(d);return L?`<span class="led live ${L.st}" style="color:${LIVE_COL[L.st]}" title="${esc(L.tip)}"></span>`:'<span class="led"></span>';};
+function liveNote(){const el=$('#liveNote');if(!el)return;if(!LIVE){el.hidden=true;return;}
+  const ds=S.devices.filter(d=>d.status==='owned'),m=ds.map(liveInfo).filter(Boolean),c=k=>m.filter(x=>x.st===k).length;
+  el.hidden=false;el.innerHTML=`<span>Live from the dashboard: ${m.length} of ${ds.length} owned devices linked</span>`+
+    [['ok','online'],['warn','needs a look'],['down','offline'],['unk','no data']].filter(([k])=>c(k)).map(([k,t])=>`<span><i style="background:${LIVE_COL[k]}"></i>${c(k)} ${t}</span>`).join('')+
+    (m.length<ds.length?'<span>Link the rest in each device\'s "Dashboard host" field.</span>':'');}
+async function liveLoad(){
+  try{const r=await fetch('api/state',{cache:'no-store'});if(!r.ok||!(r.headers.get('content-type')||'').includes('json'))throw 0;LIVE=await r.json();}
+  catch(_){if(!LIVE){clearInterval(liveTimer);liveTimer=null;}return;}   // not served by the dashboard: no live layer
+  applyLive();}
+function applyLive(){
+  for(const el of document.querySelectorAll('#rows [data-dev] .led,#shelf [data-dev] .led')){const d=dev(el.closest('[data-dev]').dataset.dev);if(d)el.outerHTML=ledHTML(d);}
+  liveNote();
+  if(view==='room'&&!drag)redrawRoom();
+  if(view==='power'&&!$('#v-power').contains(document.activeElement))renderPower();
+  if(view==='rack'&&sel&&!$('#editor').contains(document.activeElement))renderEditor();}
+
 function totals(){
   const ds=S.devices.filter(inScope);const w=ds.reduce((a,d)=>a+d.watts,0);
   const kwhM=w*24*30.4/1000;
@@ -428,11 +469,11 @@ function renderRack(){
   for(const d of S.devices.filter(d=>racked(d)&&d.rackId===cr)){
     if(d.pos+d.u-1>U)continue;
     const top=U-(d.pos+d.u-1)+1;
-    h+=`<div class="dev ${d.status} ${sel===d.id?'sel':''}" draggable="true" tabindex="0" role="button" data-dev="${esc(d.id)}" style="grid-row:${top}/span ${d.u};grid-column:2" title="${esc(d.name)}"><span class="led"></span><span class="nm">${esc(d.name)}</span><span class="dec">${deco(d)}</span></div>`;
+    h+=`<div class="dev ${d.status} ${sel===d.id?'sel':''}" draggable="true" tabindex="0" role="button" data-dev="${esc(d.id)}" style="grid-row:${top}/span ${d.u};grid-column:2" title="${esc(liveInfo(d)?.tip||d.name)}">${ledHTML(d)}<span class="nm">${esc(d.name)}</span><span class="dec">${deco(d)}</span></div>`;
   }
-  rows.innerHTML=h;
+  rows.innerHTML=h;liveNote();
   const off=S.devices.filter(d=>!racked(d)||d.pos+d.u-1>(rackById(d.rackId)?.u||0));
-  $('#shelf').innerHTML=off.length?off.map(d=>`<button class="box ${d.status} ${sel===d.id?'sel':''}" data-dev="${esc(d.id)}"><span class="led"></span><span><b>${esc(d.name)}</b><small>${esc(TYPES[d.type])}${d.u?' · '+d.u+'U, not placed':''}${d.ip?' · '+esc(d.ip):''}</small></span></button>`).join(''):'<p class="empty">Nothing off the rack.</p>';
+  $('#shelf').innerHTML=off.length?off.map(d=>`<button class="box ${d.status} ${sel===d.id?'sel':''}" data-dev="${esc(d.id)}">${ledHTML(d)}<span><b>${esc(d.name)}</b><small>${esc(TYPES[d.type])}${d.u?' · '+d.u+'U, not placed':''}${d.ip?' · '+esc(d.ip):''}</small></span></button>`).join(''):'<p class="empty">Nothing off the rack.</p>';
   renderEditor();
 }
 
@@ -451,6 +492,8 @@ function renderEditor(){
     <label>Cost (${esc(S.settings.cur)})<input id="f-cost" type="number" min="0" value="${d.cost}"></label>
     <label>IP address<input id="f-ip" value="${esc(d.ip)}" placeholder="10.0.10.15" inputmode="decimal"></label>
     <label>VLAN<select id="f-vlan">${vopts}</select></label>
+    ${LIVE?(()=>{const L=liveInfo(d),H=(LIVE.hosts||[]).filter(h=>h.kind!=='none');return `<label class="full">Dashboard host <small style="color:var(--mute)">${L?esc(L.tip):d.host==='-'?'not linked':'no match by IP or name'}</small><select id="f-host">
+      <option value="" ${!d.host?'selected':''}>Automatic (same IP or name)</option><option value="-" ${d.host==='-'?'selected':''}>Don't link</option>${H.map(h=>`<option value="${esc(h.id)}" ${d.host===h.id?'selected':''}>${esc(h.name)}${h.location?' · '+esc(h.location):''}</option>`).join('')}</select></label>`;})():''}
     ${d.type==='ups'?`<label>UPS output capacity (W)<input id="f-cap" type="number" min="0" value="${d.cap}"></label>`:''}
     <label class="full">Notes<textarea id="f-notes">${esc(d.notes)}</textarea></label>
     <div class="row">${racked(d)?'<button class="sm" id="f-unrack">Take off rack</button>':''}${d.u&&!racked(d)?`<button class="sm" id="f-rack">Place in ${esc(curRack().name)}</button>`:''}<button class="sm" id="f-dup">Duplicate</button><button class="sm ghost bad" id="f-del">Delete</button></div>
@@ -517,10 +560,17 @@ function renderPower(){
     [load==null?'No UPS':load+'%',load==null?'add a UPS with its capacity':'UPS load ('+cap+' W capacity)'],
     [money(t.spent),'spent on owned gear'],
     [money(t.planned),'still planned'],
-    [money(t.wish),'on the wishlist']
+    [money(t.wish),'on the wishlist'],
+    ...(()=>{if(!LIVE)return[];const m=S.devices.filter(d=>d.status==='owned').map(d=>[d,liveInfo(d)]).filter(([,L])=>L&&L.watts!=null);
+      const ups=(LIVE.ups||[]).reduce((a,u)=>a+(u.data?.watts||0),0),out=[];
+      if(m.length){const w=m.reduce((a,[,L])=>a+L.watts,0),est=m.reduce((a,[d])=>a+d.watts,0);out.push([Math.round(w)+' W',`measured now on ${m.length} device${m.length>1?'s':''} (you estimated ${est} W for them)`]);}
+      if(ups)out.push([Math.round(ups)+' W',`at the UPS right now, about ${money(ups*24*30.4/1000*S.settings.kwh)}/month`]);
+      return out;})()
   ].map(([b,s])=>`<div class="big"><b ${(s.startsWith('UPS')&&load>80)?'class="bad"':''}>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
   const bar=(list,key,fmt)=>{const mx=Math.max(1,...list.map(d=>d[key]));return list.length?list.map(d=>`<div class="bar"><span class="n" title="${esc(d.name)}">${esc(d.name)}</span><span class="t"><i class="${d.status==='planned'?'pl':d.status==='wish'?'ws':''}" style="width:${(d[key]/mx*100).toFixed(1)}%"></i></span><span class="v">${esc(fmt(d[key]))}</span></div>`).join(''):'<p class="empty">Nothing to show yet.</p>';};
-  $('#pBars').innerHTML=bar(S.devices.filter(d=>d.watts>0&&inScope(d)).sort((a,b)=>b.watts-a.watts),'watts',w=>w+' W');
+  const pl=S.devices.filter(d=>(d.watts>0||liveInfo(d)?.watts!=null)&&inScope(d)).map(d=>{const L=liveInfo(d);return{...d,watts:L?.watts!=null?Math.round(L.watts):d.watts,measured:L?.watts!=null,est:d.watts};}).sort((a,b)=>b.watts-a.watts);
+  $('#pBars').innerHTML=bar(pl,'watts',w=>w+' W');
+  if(LIVE)$('#pBars').querySelectorAll('.bar').forEach((el,i)=>{const d=pl[i];if(d?.measured){el.querySelector('.v').textContent=d.watts+' W now';el.title=`Measured by the dashboard. Your estimate: ${d.est} W.`;}});
   $('#cBars').innerHTML=bar(S.devices.filter(d=>d.cost>0).sort((a,b)=>b.cost-a.cost),'cost',money)+'<p class="note">Solid bars are owned, striped are planned, outlined are on the wishlist.</p>';
 }
 
@@ -727,7 +777,7 @@ function planItem(i,f,fs){
     case 'ac':g=`<rect x="${x}" y="${y}" width="${w}" height="${d}" rx="4" fill="${c}" stroke="${dk}" stroke-width="${f}"/><circle cx="${x+w/2}" cy="${y+d/2}" r="${Math.min(w,d)*.32}" fill="none" stroke="${dk}" stroke-width="${f}" stroke-dasharray="${2*f}"/>`;break;
     case 'box':g=`<rect x="${x}" y="${y}" width="${w}" height="${d}" rx="1" fill="${c}" stroke="${dk}" stroke-width="${f}"/>`+ln(w>=d?[x,y+d/2,x+w,y+d/2]:[x+w/2,y,x+w/2,y+d],shade(c,.35),3*f);break;
     case 'shelf':g=`<rect x="${x}" y="${y}" width="${w}" height="${d}" fill="${c}" stroke="${dk}" stroke-width="${f}"/>`+[[x,y],[x+w-4,y],[x,y+d-4],[x+w-4,y+d-4]].map(([a,b2])=>`<rect x="${a}" y="${b2}" width="4" height="4" fill="${dk}"/>`).join('');break;
-    case 'device':{const dv=dev(i.devId),st=dv?.status||'owned';g=`<rect x="${x}" y="${y}" width="${w}" height="${d}" rx="${dv?.type==='ap'?Math.min(w,d)/2:2}" fill="${c}" stroke="${i.ceil?'#ff8fa3':'#000'}" stroke-width="${f}" ${i.ceil?`stroke-dasharray="${3*f}"`:''}/><circle cx="${x+w/2}" cy="${y+d/2}" r="${Math.max(1.5,Math.min(w,d)*.12)}" fill="${st==='owned'?'#8fe3c0':'#8f7aa8'}"/>`;break;}
+    case 'device':{const dv=dev(i.devId),st=dv?.status||'owned';g=`<rect x="${x}" y="${y}" width="${w}" height="${d}" rx="${dv?.type==='ap'?Math.min(w,d)/2:2}" fill="${c}" stroke="${i.ceil?'#ff8fa3':'#000'}" stroke-width="${f}" ${i.ceil?`stroke-dasharray="${3*f}"`:''}/><circle cx="${x+w/2}" cy="${y+d/2}" r="${Math.max(1.5,Math.min(w,d)*.12)}" fill="${ledColor(dv)}"/>`;break;}
     default:g=`<rect x="${x}" y="${y}" width="${w}" height="${d}" rx="2" fill="${c}" stroke="${dk}" stroke-width="${f}"/><rect x="${x+3}" y="${y+3}" width="${Math.max(0,w-6)}" height="${Math.max(0,d-6)}" rx="1" fill="none" stroke="${lt}" stroke-opacity=".5" stroke-width="${f}"/>`;
   }
   let lab='';const name=nameOf(i);
@@ -818,8 +868,8 @@ function frontFace(b,i){
     const kr=rackById(i.rackId);if(kr){const U=kr.u,uh=(h-12)/U;
       for(const dv of S.devices.filter(d=>racked(d)&&d.rackId===kr.id)){if(dv.pos+dv.u-1>U)continue;const v0=6+(dv.pos-1)*uh+.6,v1=6+(dv.pos-1+dv.u)*uh-.6;
         g+=`<polygon points="${quad(.1,.9,v0,v1)}" fill="${dv.status==='owned'?'#4a4252':dv.status==='planned'?'#3a3242':'#241c28'}" stroke="#000" stroke-width=".4"/>`;
-        const[lx,ly]=P(.15,(v0+v1)/2);g+=`<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="1.4" fill="${dv.status==='owned'?'#8fe3c0':'#8f7aa8'}"/>`;}}
-  }else if(i.kind==='device'){const dv=dev(i.devId)||{},t=dv.type,led=dv.status==='owned'?'#8fe3c0':'#8f7aa8';
+        const[lx,ly]=P(.15,(v0+v1)/2);g+=`<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="1.4" fill="${ledColor(dv)}"/>`;}}
+  }else if(i.kind==='device'){const dv=dev(i.devId)||{},t=dv.type,led=ledColor(dv);
     if(['server','nas'].includes(t)&&h>=6){const n=t==='nas'?4:3;for(let j=0;j<n;j++){const u0=.32+j*(.62/n);g+=`<polygon points="${quad(u0,u0+.62/n-.025,h*.15,h*.85)}" fill="#120c15" stroke="#5a5266" stroke-width=".3"/>`;}}
     else if(['switch','router','patch','modem'].includes(t)){for(let j=0;j<8;j++){const u0=.38+j*.07;g+=`<polygon points="${quad(u0,u0+.05,h*.3,h*.7)}" fill="#0d090f"/>`;}}
     else if(t==='ups'){g+=`<polygon points="${quad(.25,.75,h*.6,h*.85)}" fill="#3a8fb0"/>`;}
@@ -1042,6 +1092,7 @@ async function start(hot){
   else S=sample();
   if(!sel){const first=S.devices.find(racked);sel=first?first.id:null;}
   route();
+  if(emb&&!liveTimer){liveTimer=setInterval(liveLoad,30000);liveLoad();}
 }
 addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();}});
 start({});

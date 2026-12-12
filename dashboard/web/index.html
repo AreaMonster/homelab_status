@@ -6,6 +6,13 @@
 <title>Homelab status</title>
 <meta name="claude:search" content="A live status dashboard for a self-hosted homelab. Shows whether each service is up, its response time and uptime over a day, week or month, plus CPU, memory, disk, temperature and power for every host and UPS, with history charts and a log of alerts. Dark rack-room look, similar to Uptime Kuma or a Grafana home dashboard.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20x%3D%222%22%20y%3D%222%22%20width%3D%2260%22%20height%3D%2260%22%20rx%3D%2214%22%20fill%3D%22%232d1f33%22/%3E%3Crect%20x%3D%2213%22%20y%3D%2213%22%20width%3D%2238%22%20height%3D%2210%22%20rx%3D%223%22%20fill%3D%22%238f7aa8%22/%3E%3Crect%20x%3D%2213%22%20y%3D%2227%22%20width%3D%2238%22%20height%3D%2210%22%20rx%3D%223%22%20fill%3D%22%238f7aa8%22/%3E%3Crect%20x%3D%2213%22%20y%3D%2241%22%20width%3D%2238%22%20height%3D%2210%22%20rx%3D%223%22%20fill%3D%22%238f7aa8%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2218%22%20r%3D%222.2%22%20fill%3D%22%23ff8fa3%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2232%22%20r%3D%222.2%22%20fill%3D%22%23ff8fa3%22/%3E%3Ccircle%20cx%3D%2219%22%20cy%3D%2246%22%20r%3D%222.2%22%20fill%3D%22%23ff8fa3%22/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#1a0f1f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Homelab">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -315,6 +322,10 @@ dialog.wide .dhead{display:flex;justify-content:space-between;gap:16px;align-ite
     <div class="sechead"><h2>Hosts</h2><p id="hostNote"></p></div>
     <div class="hosts" id="hosts"></div>
   </section>
+  <section id="netSec" hidden>
+    <div class="sechead"><h2>Internet</h2><p id="netNote"></p></div>
+    <div class="ups" id="netList"></div>
+  </section>
   <section id="upsSec" hidden>
     <div class="sechead"><h2>Power backup</h2></div>
     <div class="ups" id="upsList"></div>
@@ -387,7 +398,10 @@ const conSummary=list=>{const on=list.filter(c=>c.state==='running'&&c.health!==
 const cState=c=>c.state==='running'?(c.health==='unhealthy'?'warn':'up'):c.state==='missing'?'unk':c.state==='restarting'?'warn':'down';
 
 // ---------- data access ----------
-async function getJSON(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(r.status);if(!(r.headers.get('content-type')||'').includes('json'))throw new Error('not json');return r.json();}
+async function getJSON(url){const r=await fetch(url,{cache:'no-store'});
+  // logged out (cookie expired, or the password changed): back to the login page instead of example data
+  if(r.status===401&&(r.headers.get('content-type')||'').includes('json')){location.href='login?next='+encodeURIComponent(location.pathname+location.hash);await new Promise(()=>{});}
+  if(!r.ok)throw new Error(r.status);if(!(r.headers.get('content-type')||'').includes('json'))throw new Error('not json');return r.json();}
 async function loadState(){
   if(demo){full=DEMO.state();return;}
   try{full=await getJSON('api/state');}
@@ -498,6 +512,12 @@ function setFavicon(dot){
   document.querySelector('link[rel=icon]').href='data:image/svg+xml,'+encodeURIComponent(svg);
 }
 // ---------- render ----------
+// installable as an app: a service worker (offline page only, data always live) and a hint on how to add it
+let swDone=false;
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+function installTip(){if(standalone()||!isSecureContext)return '';const ua=navigator.userAgent;
+  if(/iPhone|iPad|iPod/.test(ua))return 'To get it as an app: Share, then "Add to Home Screen".';
+  if(/Android/.test(ua))return 'To get it as an app: browser menu, then "Install app" or "Add to Home screen".';return '';}
 function render(){
   if(dragEl)return;   // don't rebuild the page under a drag
   document.body.classList.toggle('customizing',custom);
@@ -530,9 +550,11 @@ function render(){
     ...(cons.length?[[`${cons.filter(c=>c.state==='running').length}/${cons.length}`,'Docker containers running']]:[]),
     ...(gs.length?[[`${gs.filter(g=>g.status==='running').length}/${gs.length}`,'VMs and LXCs running']]:[]),
   ].map(([b,s,c])=>`<div class="stat ${c||''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
-  renderAttn();renderServices();renderHosts();renderUps();renderEvents();
+  renderAttn();renderServices();renderHosts();renderNet();renderUps();renderEvents();
   setFavicon(down.length||off.length?'#dc3c3d':$('#attn li.w')?'#fbb315':'');
-  $('#foot').textContent=(demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.';
+  $('#foot').innerHTML=esc((demo?'Example data. ':'')+(S.last_check?`Last check ${fmtTime(S.last_check)}, every ${S.interval} s. `:'Waiting for the first check. ')+'Page refreshes on its own.')+
+    (!demo&&full.auth?' <a href="logout" style="color:inherit">Log out</a>':'')+(!demo&&installTip()?` <span class="itip">${esc(installTip())}</span>`:'');
+  if(!demo&&!swDone&&'serviceWorker' in navigator&&isSecureContext){swDone=true;navigator.serviceWorker.register('sw.js').catch(()=>{});}
 }
 // one button per place (this server, each probe): shows whether it's reporting, and filters the page
 function renderLocs(){
@@ -668,6 +690,67 @@ function renderUps(){
   for(const u of state.ups){const box=document.querySelector(`[data-ups="${CSS.escape(u.id)}"]`);history('ups',u.id).then(d=>{if(box)lineChart(box,{d,label:'Output power',fmt:(v,ax)=>v==null?'–':ax?num(v):Math.round(v)+' W',series:[{key:'watts',name:'Power',color:SERIES[0]}],h:110});}).catch(()=>{});}
 }
 
+// ---------- early warnings: trends that point at trouble before it happens ----------
+const SMART_TXT={realloc:'reallocated',pending:'pending',uncorrectable:'uncorrectable',reported_uncorrect:'read errors',media_errors:'media errors',crc:'cable errors'};
+function driveIssues(x){const out=Object.entries(SMART_TXT).filter(([k])=>x[k]>0).map(([k,t])=>`${x[k]} ${t}`);
+  if(x.wear_pct!=null&&x.wear_pct>=80)out.push(`${x.wear_pct}% worn`);if(x.spare_pct!=null&&x.spare_pct<20)out.push(`${x.spare_pct}% spare left`);return out;}
+const daysTxt=fd=>fd<1?'under a day':fd<60?Math.round(fd)+' day'+(Math.round(fd)===1?'':'s'):Math.round(fd/30)+' months';
+function earlyWarnings(h){const d=h.data||{},F=h.forecast||{},out=[];
+  for(const x of F.disks||[])if(x.full_days!=null&&x.full_days<30)out.push({c:x.full_days<14?'w':'',t:`${x.mount} will be full in about ${daysTxt(x.full_days)}`,s:`growing ${fmtBytes(x.per_day)} a day over the last week`});
+  if(F.mem?.full_days!=null)out.push({c:F.mem.full_days<7?'w':'',t:`Memory keeps climbing: ${Math.round(F.mem.now)}% used`,s:`up ${F.mem.per_day.toFixed(1)} points a day for ${Math.round(F.mem.days)} days; full in about ${daysTxt(F.mem.full_days)} at this pace (often a memory leak)`});
+  for(const x of d.drives||[]){const is=driveIssues(x);if(is.length)out.push({c:is.some(t=>!/cable/.test(t))?'w':'',t:`Drive ${(x.dev||'').replace('/dev/','')}${x.model?' ('+x.model+')':''}: ${is.join(', ')}`,s:x.crc>0&&is.length===1?'cable errors usually mean a loose or bad SATA cable':x.wear_pct>=80?'an SSD near the end of its rated writes':'counters that rise before a drive fails; keep your backups current'});}
+  return out;}
+
+// ---------- internet: latency, packet loss, speed tests, public IP ----------
+const fmtMbit=v=>v==null?'–':v>=100?Math.round(v)+' Mbit/s':v.toFixed(1)+' Mbit/s';
+const netList=()=>(full.internet||[]).filter(n=>!loc||n.location===loc);
+function netPill(n){return n.status==='down'?pill('down','Down'):n.status==='warn'?pill('warn','Unstable'):n.status==='ok'?pill('up','Online'):pill('unk','No data');}
+function netTitle(n){return (full.internet||[]).length>1||n.site?`Internet at ${n.label}`:'Internet';}
+function renderNet(){
+  const L=netList();$('#netSec').hidden=!L.length;if(!L.length)return;
+  $('#netNote').textContent='Measured from inside your network: pings to the internet every check, a speed test now and then.';
+  $('#netList').innerHTML=L.map(n=>{const sp=n.speed;
+    return `<article class="card"><div class="hd"><div><h3><a href="#" data-net="${esc(n.site)}">${esc(netTitle(n))}</a></h3><div class="meta">${esc([n.ip?'public IP '+n.ip:'',n.muted_until?'alerts paused':''].filter(Boolean).join(' · '))}</div></div>${netPill(n)}</div>
+      <div class="facts"><span><b>${esc(fmtMs(n.ms))}</b> latency</span><span><b>${esc(n.loss==null?'–':n.loss+'%')}</b> packet loss</span>${n.jitter!=null?`<span><b>${esc(fmtMs(n.jitter))}</b> jitter</span>`:''}
+        ${n.uptime_24h!=null?`<span><b>${esc(fmtUp(n.uptime_24h))}</b> online, 24 hours</span>`:''}</div>
+      <div class="facts">${n.testing?'<span><b>Speed test running…</b></span>':sp&&sp.down!=null?`<span><b>↓ ${esc(fmtMbit(sp.down))}</b> down</span><span><b>↑ ${esc(fmtMbit(sp.up))}</b> up</span><span>tested ${esc(fmtDur(nowS()-sp.ts))} ago</span>`:sp?.error?`<span>Last speed test failed: ${esc(sp.error)}</span>`:'<span>No speed test yet</span>'}</div>
+      <div class="chart" data-netc="${esc(n.site)}"></div>
+      ${!custom?`<div class="ft" style="justify-content:flex-end;gap:4px">${full.can_edit&&!demo?`<button class="sm ghost" data-speed="${esc(n.site)}"${n.testing?' disabled':''}>Run speed test</button>`:''}<button class="sm" data-net="${esc(n.site)}">Details</button></div>`:''}</article>`;}).join('');
+  for(const n of L){const box=document.querySelector(`[data-netc="${CSS.escape(n.site)}"]`);history('inet',n.site).then(d=>{if(box)lineChart(box,{d,label:'Latency',fmt:(v,a)=>v==null?'–':a?num(v):fmtMs(v),series:[{key:'ms',name:'Latency',color:SERIES[0]}],h:110});}).catch(()=>{});}
+}
+document.addEventListener('click',e=>{const a=e.target.closest('[data-net]');if(a){e.preventDefault();openNet(a.dataset.net);}});
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-speed]');if(!b)return;b.disabled=true;b.textContent='Starting…';
+  try{await mgPost({op:'speedtest',site:b.dataset.speed});b.textContent='Running…';setTimeout(refresh,4000);}catch(err){b.disabled=false;b.textContent=err.message;}});
+async function openNet(site,quiet){
+  const n=(full.internet||[]).find(x=>x.site===site);if(!n)return;openDlg={kind:'internet',id:site};dlg.querySelector('.rng').hidden=false;
+  $('#dlgTitle').innerHTML=esc(netTitle(n))+' '+netPill(n);
+  $('#dlgSub').innerHTML=[n.ip?`public IP ${esc(n.ip)}${n.ip_since?` since ${esc(fmtTime(n.ip_since,true))}`:''}`:'',Object.keys(n.targets||{}).length?'pings '+esc(Object.keys(n.targets).join(', ')):''].filter(Boolean).join(' · ');
+  const body=$('#dlgBody');if(!quiet)body.innerHTML='<p class="empty">Loading…</p>';openDialog();
+  let h,D={};
+  try{[h,D]=await Promise.all([history('inet',site),detail('inet',site).catch(()=>({}))]);}catch(_){body.innerHTML='<p class="err">Could not load the details.</p>';return;}
+  if(openDlg?.id!==site||openDlg?.kind!=='internet')return;
+  const U=D.uptime||{},M=D.ms||{},SP=(D.speeds||[]).filter(x=>x.down!=null),last=SP[0];
+  const avg=k=>SP.length?SP.reduce((a,x)=>a+(x[k]||0),0)/SP.length:null;
+  const outs=D.outages||[];
+  body.innerHTML=`<div class="kpis">
+      ${kpi(fmtUp(U['24h']),'online, 24 hours',upBad(U['24h']))}${kpi(fmtUp(U['7d']),'online, 7 days',upBad(U['7d']))}${kpi(fmtUp(U['30d']),'online, 30 days',upBad(U['30d']))}
+      ${kpi(fmtMs(M.avg),'average latency, '+rangeName())}${kpi(fmtMs(M.p95),'95% of pings within')}
+      ${last?kpi('↓ '+fmtMbit(last.down),'last speed test, ↑ '+fmtMbit(last.up)):''}
+    </div>
+    ${SP.length>1?`<div class="chips"><span class="chip">average ↓ ${esc(fmtMbit(avg('down')))} ↑ ${esc(fmtMbit(avg('up')))} over ${SP.length} tests</span><span class="chip">best ↓ ${esc(fmtMbit(Math.max(...SP.map(x=>x.down))))}</span><span class="chip">worst ↓ ${esc(fmtMbit(Math.min(...SP.map(x=>x.down))))}</span></div>`:''}
+    <div class="dsec"><div class="chart" id="nMs"></div></div>
+    <div class="dsec"><div class="chart" id="nLoss"></div></div>
+    <div class="dsec"><h3>Last 30 days <small>one bar per day</small></h3>${dailyHTML(D.daily)}</div>
+    <div class="grid2"><div class="dsec"><h3>Outages <small>last 30 days</small></h3>${outs.length?`<ul class="inc">${outs.map(o=>`<li>${o.end?ICON.warn:ICON.down}<div>${o.kind==='down'?(o.end?`No internet for ${esc(fmtDur(o.end-o.start))}`:`<b>No internet right now</b>, for ${esc(fmtDur(nowS()-o.start))}`):`No data for ${esc(fmtDur(o.end-o.start))}`}<small>${o.kind==='down'?'every ping was lost':'nothing was reported: power, the probe, or the line itself'}</small></div><time>${esc(fmtWhen(o.start,8*86400))}</time></li>`).join('')}</ul>`:'<p class="empty" style="font-size:14px">No outages in the last 30 days.</p>'}</div>
+      <div class="dsec"><h3>Speed tests</h3>${(D.speeds||[]).length?`<div class="dtbl"><table>${th([['When',0],['Down',1],['Up',1],['Latency',1]])}<tbody>${D.speeds.slice(0,20).map(x=>`<tr data-v="${x.ts}|${x.down??''}|${x.up??''}|${x.ms??''}"><td>${esc(fmtWhen(x.ts,8*86400))}</td>${x.down==null?`<td colspan="3" style="color:var(--rose)">${esc(x.error||'failed')}</td>`:`<td class="n">${esc(fmtMbit(x.down))}</td><td class="n">${esc(fmtMbit(x.up))}</td><td class="n">${esc(fmtMs(x.ms))}</td>`}</tr>`).join('')}</tbody></table></div>`:'<p class="empty" style="font-size:14px">No speed tests yet. The first runs a few minutes after the probe starts.</p>'}
+        ${full.can_edit&&!demo?`<p style="margin-top:8px"><button class="sm ghost" data-speed="${esc(site)}"${n.testing?' disabled':''}>${n.testing?'Speed test running…':'Run a speed test now'}</button></p>`:''}</div></div>
+    ${Object.keys(n.targets||{}).length>1?`<div class="dsec"><h3>Right now, per target</h3><div class="dtbl"><table>${th([['Target',0,false],['Latency',1,false],['Loss',1,false],['Jitter',1,false]])}<tbody>${Object.entries(n.targets).map(([t,v])=>`<tr><td>${esc(t)}</td><td class="n">${esc(fmtMs(v.ms))}</td><td class="n">${esc(v.loss==null?'–':v.loss+'%')}</td><td class="n">${esc(fmtMs(v.jitter))}</td></tr>`).join('')}</tbody></table></div></div>`:''}
+    <div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div>`;
+  const msFmt=(v,a)=>v==null?'–':a?num(v):fmtMs(v);
+  lineChart($('#nMs'),{d:h,label:'Latency',fmt:msFmt,series:[{key:'ms',name:'Average',color:SERIES[0]},...((h.ms_max||[]).some(v=>v!=null)&&h.bucket>60?[{key:'ms_max',name:'Highest',color:SERIES[1]}]:[])],h:200});
+  lineChart($('#nLoss'),{d:h,label:'Packet loss',yMax:100,fmt:(v,a)=>v==null?'–':a?num(v)+'%':v.toFixed(1)+'%',series:[{key:'loss',name:'Average',color:SERIES[2]},...(h.bucket>60?[{key:'loss_max',name:'Worst check',color:SERIES[1]}]:[])],h:160});
+}
+
 function renderEvents(){
   const ev=state.events,ch=state.alert_channels||[];
   $('#alertNote').textContent=ch.length?'Sent to '+ch.join(', ')+'.':'No alert channel set yet, so alerts only show here.';
@@ -690,9 +773,10 @@ function openDialog(){dlg.classList.add('wide');
   const h='#'+openDlg.kind+'='+encodeURIComponent(openDlg.id);
   if(location.hash!==h){if(dlg.open||pushedDlg)H.replaceState({dlg:1},'',h);else pushedDlg=H.pushState({dlg:1},'',h);}
   if(!dlg.open)dlg.showModal();}
-window.addEventListener('popstate',()=>{if(!/^#(host|service|updates)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
-function openFromHash(){const m=/^#(host|service|updates)=(.+)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
+window.addEventListener('popstate',()=>{if(!/^#(host|service|updates|internet)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
+function openFromHash(){const m=/^#(host|service|updates|internet)=(.*)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
   if(m[1]==='updates'){if(openDlg?.kind!=='updates')openUpdates();return;}
+  if(m[1]==='internet'){if(!(openDlg?.kind==='internet'&&openDlg.id===id))openNet(id);return;}
   if(openDlg&&openDlg.kind===m[1]&&openDlg.id===id)return;
   if(m[1]==='host'?full.hosts.some(x=>x.id===id):full.services.some(x=>x.id===id))(m[1]==='host'?openHost:openService)(id);}
 const kpi=(v,label,bad)=>`<div class="kpi ${bad?'bad':''}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`;
@@ -808,9 +892,9 @@ async function openHost(id,quiet){
     d.disks.map(x=>{const g=G[x.mount]||{};const fd=g.full_days;return `<tr data-v="${esc([x.mount,x.used,x.total,x.pct,g.per_day??'',fd??''].join('|'))}"><td>${esc(x.mount)}${x.alloc?' <small>allocated to VMs, not data written</small>':''}</td><td class="n">${esc(fmtBytes(x.used))}</td><td class="n">${esc(fmtBytes(x.total))}</td><td class="n">${mini(x.pct,x.alloc?101:h.disk_warn)}${esc(fmtPct(x.pct))}</td><td class="n">${g.per_day==null?'<small>measuring</small>':(g.per_day>=0?'+':'−')+esc(fmtBytes(Math.abs(g.per_day)))}</td><td class="n">${fd==null?'<small>'+(g.per_day!=null&&g.per_day<=1e6?'not growing':'–')+'</small>':`<span style="color:${fd<30?'var(--rose)':fd<90?'var(--warn)':'inherit'}">${fd<1?'under a day':fd<60?Math.round(fd)+' days':Math.round(fd/30)+' months'}</span>`}</td></tr>`;}).join('')}</tbody></table></div></div>`:'';
   // drives and health
   const hl=d.health||[],dr=d.drives||[];
-  const healthHTML=hl.length||dr.length?`<div class="dsec"><h3>Health <small>${hl.filter(x=>!x.ok).length?hl.filter(x=>!x.ok).length+' problem'+(hl.filter(x=>!x.ok).length>1?'s':''):'all OK'}</small></h3><div class="grid2" style="gap:12px 28px">
+  const healthHTML=hl.length||dr.length?`<div class="dsec"><h3>Health <small>${(()=>{const n=hl.filter(x=>!x.ok).length+dr.filter(x=>driveIssues(x).length).length;return n?n+' to look at':'all OK';})()}</small></h3><div class="grid2" style="gap:12px 28px">
     ${hl.length?`<div class="dtbl"><table>${th([['Check',0,false],['State',0,false]])}<tbody>${hl.map(x=>`<tr><td>${x.ok?ICON.up:ICON.down} ${esc(x.name)}</td><td>${esc(x.detail||'')}</td></tr>`).join('')}</tbody></table></div>`:''}
-    ${dr.length?`<div class="dtbl"><table>${th([['Drive'],['Temp',1],['Powered on',1]])}<tbody>${dr.map(x=>`<tr data-v="${esc([x.dev,x.temp_c??'',x.hours??''].join('|'))}"><td>${x.ok===false?ICON.down:x.temp_c>=(h.drive_temp_warn||55)?ICON.warn:ICON.up} ${esc((x.dev||'').replace('/dev/',''))} <small>${esc(x.model||'')}</small></td><td class="n">${x.temp_c!=null?Math.round(x.temp_c)+' °C':'–'}</td><td class="n">${x.hours!=null?(x.hours/24/365>=1?(x.hours/24/365).toFixed(1)+' years':Math.round(x.hours/24)+' days'):'–'}</td></tr>`).join('')}</tbody></table></div>`:''}
+    ${dr.length?`<div class="dtbl"><table>${th([['Drive'],['Temp',1],['Powered on',1]].concat(dr.some(x=>Object.keys(SMART_TXT).concat('wear_pct').some(k=>x[k]!=null))?[['Wear and errors',0,false]]:[]))}<tbody>${dr.map(x=>`<tr data-v="${esc([x.dev,x.temp_c??'',x.hours??''].join('|'))}"><td>${x.ok===false?ICON.down:x.temp_c>=(h.drive_temp_warn||55)||driveIssues(x).length?ICON.warn:ICON.up} ${esc((x.dev||'').replace('/dev/',''))} <small>${esc(x.model||'')}</small></td><td class="n">${x.temp_c!=null?Math.round(x.temp_c)+' °C':'–'}</td><td class="n">${x.hours!=null?(x.hours/24/365>=1?(x.hours/24/365).toFixed(1)+' years':Math.round(x.hours/24)+' days'):'–'}</td>${dr.some(y=>Object.keys(SMART_TXT).concat('wear_pct').some(k=>y[k]!=null))?`<td>${driveIssues(x).length?`<span style="color:var(--rose)">${esc(driveIssues(x).join(', '))}</span>`:`<small>${x.wear_pct!=null?esc(x.wear_pct+'% worn, no errors'):'no errors'}</small>`}</td>`:''}</tr>`).join('')}</tbody></table></div>`:''}
   </div></div>`:'';
   // Proxmox guests
   const g=d.guests||[];
@@ -863,6 +947,7 @@ async function openHost(id,quiet){
       ${S.mem_avg!=null?kpi(fmtPct(S.mem_avg,1),'average memory'):''}${S.temp_max!=null?kpi(Math.round(S.temp_max)+' °C','hottest',S.temp_max>=h.temp_warn):''}
       ${S.rx_max!=null?kpi('↓ '+fmtRate(S.rx_max),'busiest download'):''}${S.watts_avg!=null?kpi(Math.round(S.watts_avg)+' W','average power'):''}
     </div>
+    ${(()=>{const W=earlyWarnings(h);return W.length?`<div class="dsec"><h3>Early warnings <small>trends that point at trouble ahead</small></h3><ul class="inc">${W.map(w=>`<li>${w.c?ICON.warn:ICON.unk}<div>${esc(w.t)}<small>${esc(w.s)}</small></div></li>`).join('')}</ul></div>`:'';})()}
     ${liveHTML}${updHTML}${svcHTML}
     <div class="dsec"><h3>History <small>${esc(rangeName())} · hover or use arrow keys for exact values</small></h3><div class="grid2" id="dCharts"></div></div>
     ${disksHTML}${guestsHTML}${backHTML}${dockHTML}${procHTML}${healthHTML}
@@ -946,7 +1031,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-hist]');if(b){e.preventDefault();openService(b.dataset.hist);return;}
   const hb=e.target.closest('[data-host]');if(hb&&hb.dataset.host){e.preventDefault();openHost(hb.dataset.host);}
 });
-const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg?.kind==='updates')openUpdates();else if(openDlg)openService(openDlg.id);};
+const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg?.kind==='updates')openUpdates();else if(openDlg?.kind==='internet')openNet(openDlg.id,true);else if(openDlg)openService(openDlg.id);};
 // which machines run an older version, and the command that updates each
 function openUpdates(){openDlg={kind:'updates',id:'all'};const V=full.versions||{},rows=V.outdated||[];
   $('#dlgTitle').textContent=rows.length?`${rows.length} to update`:'Everything is up to date';
@@ -978,13 +1063,16 @@ function renderAttn(){
     for(const it of (d.health||[]).filter(i=>i.ok===false))rows.push({c:'w',x:h,sub:`${it.name}: ${it.detail||'needs a look'}`});
     {const lr=(d.backups?.runs||[]).slice().sort((a,b)=>b.end-a.end)[0];if(lr&&!lr.ok)rows.push({c:'w',x:h,sub:`Last backup run failed: ${lr.status}`});
      const sg=d.backups?staleGuests(d):[];if(sg.length)rows.push({c:'w',x:h,sub:`No backup in over ${BACKUP_STALE/86400} days: ${sg.map(([g])=>g.name||g.id).slice(0,4).join(', ')}${sg.length>4?` and ${sg.length-4} more`:''}`});}
+    for(const w of earlyWarnings(h))if(w.c)rows.push({c:'w',x:h,sub:w.t});
     if(d.updates?.reboot)rows.push({c:'w',x:h,sub:`Needs a reboot: ${d.updates.reboot_why||'updates installed'}`});
     if(d.updates?.security)rows.push({c:'w',x:h,sub:`${d.updates.security} security update${d.updates.security>1?'s':''} waiting${d.updates.packages>d.updates.security?`, ${d.updates.packages} updates in all`:''}`});}
   {const od=full.versions?.outdated||[];if(od.length&&!demo||demo&&od.length)rows.push({c:'w',name:`${od.length} machine${od.length>1?'s':''} on an older version`,sub:`Newest is ${full.versions.latest}: ${od.map(r=>r.name).slice(0,4).join(', ')}${od.length>4?'…':''}`,upd:true});}
+  for(const n of netList()){if(n.status==='down')rows.push({c:'c',name:netTitle(n),sub:'Down: every ping to the internet is lost.',net:n.site});
+    else if(n.status==='warn')rows.push({c:'w',name:netTitle(n),sub:`Unstable: ${n.loss}% packet loss, ${fmtMs(n.ms)} latency right now.`,net:n.site});}
   if(full.mute_all)rows.unshift({c:'w',name:'All alerts are paused',sub:`Until ${fmtTime(full.mute_all,full.mute_all-nowS()>20*3600)}. Send the bot "unmute all" to turn them on again.`});
   $('#attnSec').hidden=!rows.length;
   $('#attnNote').textContent=rows.length?`${rows.length} thing${rows.length>1?'s':''} to look at.`:'';
-  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':''}</li>`).join('');
+  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':r.net!=null?`<button class="sm ghost" data-net="${esc(r.net)}">Show</button>`:''}</li>`).join('');
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-goto]');if(!b)return;
   const el=document.querySelector(`[data-id="${CSS.escape(b.dataset.goto)}"]`);if(!el)return;
@@ -1439,10 +1527,10 @@ const DEMO=(()=>{
     pve1:{profile:'proxmox',pve_version:'8.3.2',
       guests:[G(100,'docker-host','vm','running',14.2,9.8,16),G(101,'jellyfin','vm','running',22.5,5.1,8),G(102,'win11','vm','stopped',0,0,8),G(110,'vaultwarden','ct','running',0.4,0.2,0.5),G(111,'nginx-proxy','ct','running',0.8,0.3,1),G(112,'paperless','ct','running',2.1,1.6,2),G(113,'test-box','ct','stopped',0,0,1)],
       health:[{name:'ZFS pool rpool',ok:true,detail:'Online'},{name:'SMART nvme0 (Samsung 990 Pro)',ok:true,detail:'Passed'},{name:'SMART nvme1 (Samsung 990 Pro)',ok:true,detail:'Passed'}],
-      drives:[{dev:'/dev/nvme0',model:'Samsung 990 Pro',temp_c:43,hours:9120},{dev:'/dev/nvme1',model:'Samsung 990 Pro',temp_c:45,hours:9120}]},
+      drives:[{dev:'/dev/nvme0',model:'Samsung 990 Pro',temp_c:43,hours:9120,media_errors:0,wear_pct:7,spare_pct:100},{dev:'/dev/nvme1',model:'Samsung 990 Pro',temp_c:45,hours:9120,media_errors:0,wear_pct:6,spare_pct:100}]},
     nas:{profile:'baremetal',
       health:[{name:'ZFS pool tank',ok:true,detail:'Online'},{name:'SMART sda (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdb (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdc (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdd (WD Red Plus 8TB)',ok:true,detail:'Passed'}],
-      drives:['sda','sdb','sdc','sdd'].map((d,i)=>({dev:'/dev/'+d,model:'WD Red Plus 8TB',temp_c:36+i,hours:21500}))},
+      drives:['sda','sdb','sdc','sdd'].map((d,i)=>({dev:'/dev/'+d,model:'WD Red Plus 8TB',temp_c:36+i,hours:21500,realloc:i===2?8:0,pending:i===2?2:0,uncorrectable:0,crc:0}))},
     pi:{profile:'baremetal',health:[]},
     ha:{profile:'vm',virt:'kvm'}};
   for(const k in COMMON)DEMO_EXTRA[k]={...(DEMO_EXTRA[k]||{}),...COMMON[k]};
@@ -1456,9 +1544,19 @@ const DEMO=(()=>{
   const pveG=DEMO_EXTRA.pve1.guests;pveG.forEach(g=>{if(g.status==='running'){g.uptime_s=(3+g.id%9)*86400;g.net_in=Math.round(rnd()*3e5);g.net_out=Math.round(rnd()*1e5);g.cpus=g.type==='vm'?4:2;}g.maxdisk=(g.type==='vm'?64:8)*1e9;g.disk=g.type==='ct'?g.maxdisk*(0.2+rnd()*0.5):null;});
   const guestHist=(id,rng)=>{const gid=+id.split('|')[1],g=pveG.find(x=>x.id===gid);const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],cpu:[],mem:[],netin:[],netout:[]};
     if(!g||g.status!=='running')return o;for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){o.t.push(t);o.cpu.push(+(g.cpu_pct*(0.6+rnd()*0.8)).toFixed(1));o.mem.push(g.mem*(0.95+rnd()*0.1));o.netin.push(Math.round(g.net_in*(0.5+rnd())));o.netout.push(Math.round(g.net_out*(0.5+rnd())));}return o;};
+  const inetOut=[[now-3*86400-5*H,now-3*86400-5*H+14*60]];
+  const inetHist=rng=>{const[span,b]=[RANGE_SPAN[rng],({'1h':60,'24h':300,'7d':1800}[rng]||7200)];const o={range:rng,bucket:b,t:[],ms:[],ms_max:[],loss:[],loss_max:[],jitter:[]};
+    for(let t=Math.floor((now-span)/b)*b+b;t<=now;t+=b){const down=inetOut.some(([a,e])=>t+b>a&&t<e),eve=new Date(t*1000).getHours()>=19&&new Date(t*1000).getHours()<=22;
+      o.t.push(t);const ms=10+rnd()*3+(eve?6+rnd()*5:0);o.ms.push(down&&b<=300?null:+ms.toFixed(1));o.ms_max.push(+(ms*(1.4+rnd())).toFixed(1));
+      const l=down?(b<=300?100:+(100*14*60/b).toFixed(1)):rnd()<0.04?+(rnd()*6).toFixed(1):0;o.loss.push(l);o.loss_max.push(down?100:l*(b>60?3:1));o.jitter.push(+(1+rnd()*2).toFixed(1));}return o;};
   const demoDetail=(type,id,rng)=>{
-    const st=DEMO_STATE||{};const ev=(st.events||[]).filter(e=>e.ref===id);
+    const st=DEMO_STATE||{};const ev=(st.events||[]).filter(e=>e.ref===id||e.ref==='inet:'+id&&type==='inet');
     const days=Array.from({length:30},(_,i)=>{const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-29+i);return d.getTime()/1000;});
+    if(type==='inet'){const ms=inetHist(rng).ms.filter(v=>v!=null).sort((a,b)=>a-b),pick=p=>ms[Math.min(ms.length-1,Math.floor(p*ms.length))];
+      const daily=days.map(t=>{let down=0;for(const[a,b]of inetOut)down+=Math.max(0,Math.min(b,t+86400)-Math.max(a,t));const span=Math.min(86400,now-t);return{t,up:span>0?1-down/span:null,n:Math.round(span/60)};});
+      return{uptime:{'1h':100,'24h':100,'7d':99.86,'30d':99.97},daily,ms:{avg:ms.reduce((a,b)=>a+b,0)/ms.length,min:ms[0],p50:pick(.5),p95:pick(.95),max:ms[ms.length-1],n:ms.length},
+        outages:[{start:inetOut[0][0],end:inetOut[0][1],kind:'down'},{start:now-11*86400,end:now-11*86400+47*60,kind:'nodata'}],
+        speeds:Array.from({length:14},(_,i)=>({ts:now-5*3600-i*86400,down:+(470+rnd()*40-(i===4?260:0)).toFixed(1),up:+(44+rnd()*4).toFixed(1),ms:+(9+rnd()*3).toFixed(1),error:null})),events:ev};}
     const out=(type==='service'?outages[id]||[]:[]).concat(type==='service'&&downNow[id]?[[downNow[id],null]]:[]);
     const daily=days.map(t=>{let down=0;for(const[a,b]of out){const e=b??now;down+=Math.max(0,Math.min(e,t+86400)-Math.max(a,t));}const span=Math.min(86400,now-t);return{t,up:span>0?Math.max(0,1-down/span):null,n:Math.round(span/60)};});
     const incidents=out.map(([a,b])=>({start:a,end:b,dur:(b??now)-a,checks:Math.round(((b??now)-a)/60)})).sort((x,y)=>y.start-x.start);
@@ -1472,7 +1570,7 @@ const DEMO=(()=>{
       disks:id==='nas'?{'/':{per_day:12e6,full_days:null},'/mnt/tank':{per_day:95e9,full_days:29.8}}:{'/':{per_day:id==='pve1'?2.1e9:150e6,full_days:id==='pve1'?476:null}}};};
   let DEMO_STATE=null;
   return{
-    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):type==='guest'?guestHist(id,rng):upsHist(rng)),
+    history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):type==='guest'?guestHist(id,rng):type==='inet'?inetHist(rng):upsHist(rng)),
     detail:demoDetail,
     state(){
       const sv=services.map(([id,name,group,host,check,target])=>{
@@ -1491,6 +1589,8 @@ const DEMO=(()=>{
           data.load5=+(data.load1*0.9).toFixed(2);data.load15=+(data.load1*0.85).toFixed(2);data.cpu={iowait:d.iowait[L],steal:0,cores:Array.from({length:data.cores},()=>+Math.min(100,data.cpu_pct*(0.3+rnd()*1.6)).toFixed(1))};}
         Object.assign(data,DEMO_EXTRA[id]||{});
         return{id,name,kind,link,location:'Home',stale:false,online:true,since:now-20*86400,err:'',data,watts:watts==null?null:d.watts[L],ping:kind==='ping'?d.ping[L]:null,checked:now,disk_warn:85,temp_warn:80,has_power:watts!=null};});
+      hs.find(x=>x.id==='nas').forecast={disks:[{mount:'/mnt/tank',full_days:29.8,per_day:95e9}],mem:null};
+      hs.find(x=>x.id==='ha').forecast={disks:[],mem:{now:81,per_day:3.2,days:3,full_days:4.4,r2:0.93}};
       const ha=hs.find(x=>x.id==='ha'),hc=ha.data.containers.find(c=>c.name==='homeassistant');
       const svHA=sv.find(x=>x.id==='ha');svHA.container={name:hc.name,state:hc.state,status:hc.status,health:hc.health,cpu_pct:hc.cpu_pct,mem:hc.mem,restarts:0,image:hc.image,host:'ha',host_name:ha.name,auto:true};svHA.containers=[svHA.container];
       const z=ha.data.containers.filter(c=>c.project==='home');sv.push({...sv.find(x=>x.id==='ha'),id:'zigbee',name:'Zigbee and MQTT',check:'docker',target:'compose project home',link:'',ms:null,container:null,public:null,
@@ -1499,12 +1599,15 @@ const DEMO=(()=>{
       const u=cached('ups24h',()=>upsHist('24h'));
       return DEMO_STATE={title:'Homelab',now,interval:60,last_check:now-20,versions:{latest:'2026.12.12',server:'2026.12.12',outdated:[{name:'Raspberry Pi (Pi-hole)',version:'2026.12.11',cmd:'cd /opt/homelab_status && sudo git pull && sudo sh agent/install.sh baremetal'}]},services:sv,hosts:hs,
         locations:[{name:'VPS',kind:'server',last:now-20,ok:true},{name:'Home',kind:'probe',last:now-34,ok:true,interval:60}],
+        internet:[{site:'home',label:'Home',location:'Home',ts:now-34,status:'ok',ms:11.4,loss:0,jitter:1.2,targets:{'1.1.1.1':{ms:10.9,loss:0,jitter:1.1},'8.8.8.8':{ms:11.9,loss:0,jitter:1.3}},
+          ip:'198.51.100.23',ip_since:now-9*86400,speed:{ts:now-5*H,down:487.3,up:46.1,ms:9.8,error:null},testing:false,uptime_24h:100,ms_24h:12.1,loss_24h:0.02,muted_until:null}],
         ups:[{id:'ups',name:'UPS 1500 VA',location:'Home',stale:false,online:true,err:'',data:{status:'OL',onbatt:false,lowbatt:false,load:u.load[u.load.length-1],watts:u.watts[u.watts.length-1],charge:100,runtime_s:2280,model:'Line-interactive 1500 VA'}}],
         events:[
           {ts:now-14*60,level:'critical',ref:'vaultwarden',title:'🔴 Vaultwarden is down',body:'Connection refused. Checked http://10.0.10.11:8080.'},
           {ts:now-3*H-600,level:'warning',ref:'nas',title:'🟠 NAS (TrueNAS): /mnt/tank is 86% full',body:'3 TB left of 22 TB.'},
           {ts:now-30.4*H,level:'ok',ref:'jellyfin',title:'✅ Jellyfin is back up',body:'Down for about 36 min. Responding in 24 ms.'},
           {ts:now-31*H,level:'critical',ref:'jellyfin',title:'🔴 Jellyfin is down',body:'Timed out. Checked http://10.0.10.11:8096.'},
+          {ts:now-3*86400-5*3600+14*60,level:'warning',ref:'inet:home',title:'🌐 The internet at Home was down',body:'For about 14 min, while the probe kept checking.'},
           {ts:now-5.1*86400,level:'ok',ref:'truenas',title:'✅ TrueNAS web UI is back up',body:'Down for about 2.4 h.'},
           {ts:now-5.2*86400,level:'critical',ref:'truenas',title:'🔴 TrueNAS web UI is down',body:'HTTP 502. Checked https://10.0.10.20.'}],
         alert_channels:['ntfy']};}

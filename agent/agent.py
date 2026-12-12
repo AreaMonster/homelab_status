@@ -55,7 +55,7 @@ REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiser
 PROFILES = ("vm", "baremetal", "proxmox")
 SKIP_MOUNT_PREFIXES = ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers", "/run", "/proc", "/sys")
 
-VERSION = "2026.12.12"   # bump only when this file changes; the dashboard compares agents with this
+VERSION = "2026.12.12.5"   # bump only when this file changes; the dashboard compares agents with this
 
 
 def _p(path):
@@ -458,8 +458,28 @@ def smart_scan():
         label = f"{dev.replace('/dev/', '')}" + (f" ({model})" if model else "")
         if passed is not None:
             health.append({"name": f"SMART {label}", "ok": bool(passed), "detail": "Passed" if passed else "FAILED"})
-        drives.append({"dev": dev, "model": model, "temp_c": temp, "hours": hours, "ok": passed})
+        drives.append({"dev": dev, "model": model, "temp_c": temp, "hours": hours, "ok": passed, **smart_counters(j)})
     return {"health": health, "drives": drives}
+
+
+# The counters that go up before a drive dies, so a rise can be flagged early.
+_ATA_IDS = {5: "realloc", 197: "pending", 198: "uncorrectable", 199: "crc", 187: "reported_uncorrect"}
+
+
+def smart_counters(j):
+    out = {}
+    for a in (j.get("ata_smart_attributes") or {}).get("table") or []:
+        key = _ATA_IDS.get(a.get("id"))
+        raw = (a.get("raw") or {}).get("value")
+        if key and isinstance(raw, int):
+            out[key] = raw & 0xFFFFFFFF if key != "crc" else raw & 0xFFFFFFFFFFFF   # some drives pack extra data in the high bytes
+    nv = j.get("nvme_smart_health_information_log") or {}
+    if nv:
+        for src, key in (("media_errors", "media_errors"), ("percentage_used", "wear_pct"),
+                         ("available_spare", "spare_pct"), ("critical_warning", "critical_warning")):
+            if isinstance(nv.get(src), int):
+                out[key] = nv[src]
+    return out
 
 
 class DockerSocket(http.client.HTTPConnection):

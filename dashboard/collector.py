@@ -21,7 +21,9 @@ Usage
 """
 import argparse
 import base64
+import hashlib
 import hmac
+import http.cookies
 import ipaddress
 import json
 import os
@@ -46,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.4"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.12.5"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -141,6 +143,10 @@ def load_config(path):
         pt["url"] = _clean_url(pt["url"], "Pterodactyl panel url").rstrip("/")
         if pt.get("link"):
             pt["link"] = _clean_url(pt["link"], "Pterodactyl link").rstrip("/")
+    net = cfg.setdefault("internet", {})
+    net.setdefault("enabled", "auto")      # auto: on for a probe, and for a server without probes (it is the home)
+    net.setdefault("loss_warn", 10)        # % packet loss, averaged over 5 checks
+    net.setdefault("latency_warn", 150)    # ms, averaged over 5 checks
     a = cfg.setdefault("alerts", {})
     a.setdefault("weekly_report", True)
     a.setdefault("report_day", "monday")
@@ -439,6 +445,10 @@ CREATE TABLE IF NOT EXISTS guests (ts INTEGER, hid TEXT, gid INTEGER, cpu REAL, 
 CREATE INDEX IF NOT EXISTS guests_hid_ts ON guests (hid, gid, ts);
 CREATE TABLE IF NOT EXISTS diskuse (ts INTEGER, hid TEXT, mount TEXT, used REAL, total REAL);
 CREATE INDEX IF NOT EXISTS diskuse_hid_ts ON diskuse (hid, ts);
+CREATE TABLE IF NOT EXISTS inet (ts INTEGER, site TEXT, ms REAL, loss REAL, jitter REAL);
+CREATE INDEX IF NOT EXISTS inet_site_ts ON inet (site, ts);
+CREATE TABLE IF NOT EXISTS speed (ts INTEGER, site TEXT, down REAL, up REAL, ms REAL, err TEXT);
+CREATE INDEX IF NOT EXISTS speed_site_ts ON speed (site, ts);
 """
 # Columns added after the first release. Old databases get them on start.
 NEW_COLUMNS = {
@@ -482,8 +492,9 @@ class Store:
         cut = int(time.time()) - days * 86400
         with self.lock:
             c = self.db()
-            for t in ("checks", "metrics", "ups", "events", "guests", "diskuse"):
+            for t in ("checks", "metrics", "ups", "events", "guests", "diskuse", "inet"):
                 c.execute(f"DELETE FROM {t} WHERE ts < ?", (cut,))
+            c.execute("DELETE FROM speed WHERE ts < ?", (int(time.time()) - max(days, 365) * 86400,))  # tiny, kept a year
             c.commit()
 
 
@@ -615,6 +626,150 @@ def ping(address, timeout=3):
 
 def check_ping(s):
     return ping(s["address"], s["timeout"])
+
+
+# --------------------------------------------------------------------------
+# Internet connection (measured at home, by a probe or a server with local hosts)
+# --------------------------------------------------------------------------
+
+def _fmt_ms(v):
+    return "–" if v is None else f"{v:.1f} ms" if v < 10 else f"{v:.0f} ms"
+
+
+def ping_many(address, count=5, timeout=1):
+    """Several pings in one go: (average ms, loss %, jitter ms)."""
+    try:
+        p = subprocess.run(["ping", "-n", "-q", "-c", str(count), "-i", "0.2", "-W", str(timeout), address],
+                           capture_output=True, text=True, timeout=count * (timeout + 0.3) + 3)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None, 100.0, None
+    m = re.search(r"(\d+) packets transmitted, (\d+) (?:packets )?received", p.stdout)
+    if not m:
+        return None, 100.0, None
+    sent, got = int(m.group(1)), int(m.group(2))
+    loss = round(100.0 * (sent - got) / sent, 1) if sent else 100.0
+    r = re.search(r"= ([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+) ms", p.stdout)
+    return (float(r.group(2)) if r else None), loss, (float(r.group(4)) if r else None)
+
+
+class InternetMonitor:
+    """Latency and packet loss every round, the public IP every few minutes,
+    and a speed test now and then (in the background, so rounds stay fast)."""
+
+    def __init__(self, cfg):
+        self.targets = [str(t) for t in (cfg.get("targets") or ["1.1.1.1", "8.8.8.8"])][:4]
+        self.ip_url = str(cfg.get("ip_url", "https://api.ipify.org"))
+        self.speed_hours = float(cfg.get("speedtest_hours", 24) or 0)
+        self.down_url = str(cfg.get("speedtest_download", "https://speed.cloudflare.com/__down?bytes={bytes}"))
+        self.up_url = str(cfg.get("speedtest_upload", "https://speed.cloudflare.com/__up"))
+        self.mb = max(5, min(200, int(cfg.get("speedtest_mb", 25))))
+        self.ip, self._ip_at = None, 0
+        self.speed_next = time.time() + 300 if self.speed_hours else None   # first test 5 min after start
+        self.speed_result = None    # waits here until the next round carries it
+        self._speed_running = False
+        self._speed_lock = threading.Lock()
+
+    def read(self, pool):
+        futs = [pool.submit(ping_many, t) for t in self.targets]
+        per = {}
+        for t, f in zip(self.targets, futs):
+            ms, loss, jit = f.result()
+            per[t] = {"ms": ms, "loss": loss, "jitter": jit}
+        oks = [v for v in per.values() if v["ms"] is not None]
+        out = {"targets": per,
+               "loss": round(sum(v["loss"] for v in per.values()) / len(per), 1) if per else 100.0,
+               "ms": round(sum(v["ms"] for v in oks) / len(oks), 1) if oks else None,
+               "jitter": round(sum(v["jitter"] or 0 for v in oks) / len(oks), 1) if oks else None}
+        online = bool(oks)
+        now = time.time()
+        if online and self.ip_url and now - self._ip_at > 600:
+            self._ip_at = now
+            try:
+                req = urllib.request.Request(self.ip_url, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    ip = r.read(100).decode().strip()
+                ipaddress.ip_address(ip)
+                self.ip = ip
+            except Exception:  # noqa: BLE001
+                self._ip_at = now - 480   # try again in two minutes
+        if self.ip:
+            out["ip"] = self.ip
+        if online and self.speed_next and now >= self.speed_next:
+            self.start_speedtest()
+        with self._speed_lock:
+            if self.speed_result:
+                out["speed"], self.speed_result = self.speed_result, None
+        out["testing"] = self._speed_running
+        return out
+
+    def start_speedtest(self):
+        with self._speed_lock:
+            if self._speed_running:
+                return False
+            self._speed_running = True
+        if self.speed_hours:
+            self.speed_next = time.time() + self.speed_hours * 3600
+        threading.Thread(target=self._speedtest, daemon=True).start()
+        return True
+
+    def _speedtest(self):
+        try:
+            res = speedtest(self.down_url, self.up_url, self.mb)
+            log(f"speed test: {res['down']:.0f} Mbit/s down, {res['up']:.0f} Mbit/s up" if res.get("down") is not None
+                else f"speed test failed: {res.get('error')}")
+        except Exception as e:  # noqa: BLE001
+            res = {"ts": int(time.time()), "down": None, "up": None, "error": _short_err(e)}
+        with self._speed_lock:
+            self.speed_result = res
+            self._speed_running = False
+
+
+def speedtest(down_url, up_url, mb=25):
+    """Download and upload a test file and time it. Returns Mbit/s."""
+    res = {"ts": int(time.time()), "down": None, "up": None, "ms": None}
+    n = mb * 1_000_000
+    # latency to the test server: time to first byte of a tiny download
+    try:
+        t = time.perf_counter()
+        req = urllib.request.Request(down_url.format(bytes=0), headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()
+        res["ms"] = round((time.perf_counter() - t) * 1000, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        req = urllib.request.Request(down_url.format(bytes=n), headers={"User-Agent": UA})
+        t = time.perf_counter()
+        got = 0
+        with urllib.request.urlopen(req, timeout=30) as r:
+            t = time.perf_counter()   # count from the first byte, not the TLS handshake
+            while True:
+                chunk = r.read(256 << 10)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if time.perf_counter() - t > 40:
+                    break
+        dt = time.perf_counter() - t
+        if got > 1_000_000 and dt > 0:
+            res["down"] = round(got * 8 / dt / 1e6, 1)
+    except Exception as e:  # noqa: BLE001
+        res["error"] = "download: " + _short_err(e)
+        return res
+    try:
+        size = max(2_000_000, n // 2)
+        body = os.urandom(1 << 20) * (size >> 20)
+        req = urllib.request.Request(up_url, data=body, method="POST",
+                                     headers={"User-Agent": UA, "Content-Type": "application/octet-stream"})
+        t = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=60) as r:
+            r.read()
+        dt = time.perf_counter() - t
+        if dt > 0:
+            res["up"] = round(len(body) * 8 / dt / 1e6, 1)
+    except Exception as e:  # noqa: BLE001
+        res["error"] = "upload: " + _short_err(e)
+    return res
 
 
 def _mc_varint(n):
@@ -892,8 +1047,11 @@ class HostReader:
                 break
         import agent  # noqa: E402 - optional, only when a host is marked local
         if self.local_cpu is None:
-            self.local_cpu = agent.CpuSampler()
+            self.local_cpu = getattr(agent, "Sampler", None) or agent.CpuSampler
+            self.local_cpu = self.local_cpu()
             self.local_cpu.start()
+            if hasattr(agent, "SYSINFO") and hasattr(agent, "system_info"):
+                agent.SYSINFO.update(agent.system_info())
         return agent.snapshot(self.local_cpu)
 
     def _exporter(self, h):
@@ -1333,6 +1491,7 @@ SLASH_COMMANDS = [
      "options": [{**_NAME, "required": False, "description": "Only this host (all if left out)"}]},
     {"name": "vms", "description": "Proxmox VMs and LXCs"},
     {"name": "backups", "description": "Last backup run and VMs without a recent backup"},
+    {"name": "internet", "description": "Your home internet: latency, packet loss, speed, outages"},
     {"name": "alerts", "description": "The last alerts"},
     {"name": "mute", "description": "Pause alerts for a host, a service or everything",
      "options": [{"type": 3, "name": "what", "description": "Start typing a name", "required": True, "autocomplete": True},
@@ -1734,6 +1893,17 @@ class Monitor:
         self.latest_agent = bundled_agent_version()
         self._push_failed_since, self._server_alerted = None, False
         self._disc_pending = None   # probe: scan news to send with the next report
+        en = cfg["internet"].get("enabled", "auto")
+        if en == "auto":
+            en = self.mode == "probe" or not self.probes
+        self.inet_mon = InternetMonitor(cfg["internet"]) if en is True else None
+        self.inet = {}              # site ("" or probe name) -> internet connection state
+        self.forecast = {}          # host -> early warnings: disks filling up, memory creeping up
+        self.smart_base = {}        # "host|drive|counter" -> value last alerted on (or first seen)
+        self._smart_alerted = {}    # (host, drive) -> when its counters were last alerted on
+        self._last_forecast = 0
+        self._speed_req = {}        # server: site -> speed test asked for in the page
+        self._speed_seen = None     # probe: last speed test request it started
         self._scan_seen = None
         self.nets = local_networks()
         self._layout_file = os.path.join(cfg["general"]["data_dir"], "layout.json")
@@ -1772,6 +1942,10 @@ class Monitor:
             for ident, v in saved.get(kind, {}).items():
                 target[ident] = {"alerted": True, "down_at": v.get("down_at"), "fails": v.get("fails", 0),
                                  "up": False, "online": False, "since": v.get("down_at")}
+        self.smart_base = {str(k): int(v) for k, v in (saved.get("smart") or {}).items() if isinstance(v, int)}
+        for site, v in (saved.get("inet") or {}).items():
+            if isinstance(v, dict) and v.get("ip"):
+                self.inet[site] = {"ip": str(v["ip"]), "ip_since": v.get("ip_since")}
         for name, v in saved.get("probes", {}).items():
             if name in self.probes:
                 self.probes[name].update(alerted=v.get("alerted", False), last=v.get("last"))
@@ -1780,7 +1954,9 @@ class Monitor:
         data = {"flags": ["\x1f".join(map(str, k)) for k, v in self.flags.items() if v],
                 "svc": {i: {"down_at": st.get("down_at"), "fails": st.get("fails", 0)} for i, st in self.svc.items() if st.get("alerted")},
                 "host": {i: {"down_at": st.get("down_at"), "fails": st.get("fails", 0)} for i, st in self.host.items() if st.get("alerted")},
-                "probes": {n: {"alerted": p["alerted"], "last": p["last"]} for n, p in self.probes.items()}}
+                "probes": {n: {"alerted": p["alerted"], "last": p["last"]} for n, p in self.probes.items()},
+                "inet": {k: {"ip": v.get("ip"), "ip_since": v.get("ip_since")} for k, v in self.inet.items() if v.get("ip")},
+                "smart": self.smart_base}
         tmp = self._state_file + ".tmp"
         try:
             with open(tmp, "w") as f:
@@ -1978,7 +2154,7 @@ class Monitor:
         if op == "mute":
             ident, hours = str(req.get("id") or ""), _num(req.get("hours"))
             with self.lock:
-                if not any(ident in self.items[k] for k in KINDS):
+                if not any(ident in self.items[k] for k in KINDS) and ident.removeprefix("inet:") not in self.inet:
                     raise ValueError("That item isn't there any more. Reload the page.")
                 if hours is None or not 0 <= hours <= 24 * 30:
                     raise ValueError("Pick how long to pause alerts.")
@@ -1988,6 +2164,21 @@ class Monitor:
                     self.layout["mute"].pop(ident, None)
                 self._save_layout()
                 return {"ok": True, "until": self.layout["mute"].get(ident)}
+        if op == "speedtest":
+            site = str(req.get("site") or "")
+            with self.lock:
+                if site not in self.inet:
+                    raise ValueError("No internet measurements from there yet.")
+                if not site:
+                    if not self.inet_mon:
+                        raise ValueError("Internet monitoring is off here.")
+                    if not self.inet_mon.start_speedtest():
+                        raise ValueError("A speed test is already running.")
+                    self.inet[""]["testing"] = True
+                else:
+                    self._speed_req[site] = (f"{time.time_ns():x}", time.time())
+                    self.inet[site]["testing"] = True
+            return {"ok": True}
         if op == "scan":
             site = str(req.get("site") or "")
             if site and site not in self.probes:
@@ -2187,6 +2378,31 @@ class Monitor:
         if upd:
             lines.append("**Updates:**")
             lines += [x for _, x in sorted(upd)][:8]
+        # internet at home
+        for site in sorted(self.inet):
+            r = self.store.q("SELECT COUNT(*), SUM(loss>=100), AVG(ms), AVG(loss) FROM inet WHERE site=? AND ts>=?", (site, since))[0]
+            if not r[0]:
+                continue
+            outs = [o for o in self._inet_outages(site, since, now) if o["kind"] == "down"]
+            sp = self.store.q("SELECT AVG(down), AVG(up), MIN(down), COUNT(*) FROM speed WHERE site=? AND ts>=? AND down IS NOT NULL",
+                              (site, since))[0]
+            line = (f"**Internet at {self._site_label(site)}:** {100 * (1 - (r[1] or 0) / r[0]):.2f}% online"
+                    + (f", {len(outs)} outage{'s' if len(outs) != 1 else ''} ({human_dur(sum((o['end'] or now) - o['start'] for o in outs))} in all)"
+                       if outs else ", no outages")
+                    + (f", {r[2]:.0f} ms average" if r[2] is not None else ""))
+            if sp[3]:
+                line += f", ↓ {sp[0]:.0f} / ↑ {sp[1] or 0:.0f} Mbit/s average over {sp[3]} speed test{'s' if sp[3] != 1 else ''}"
+                if sp[2] is not None and sp[0] and sp[2] < 0.6 * sp[0]:
+                    line += f" (slowest {sp[2]:.0f})"
+            lines.append(line + ".")
+        # early warnings
+        early = []
+        for hid, m in self.items["hosts"].items():
+            for w in self._early_lines(hid, (self.host.get(hid) or {}).get("data") or {}):
+                early.append(f"• {m['name']}: {w}")
+        if early:
+            lines.append("**Early warnings:**")
+            lines += early[:8]
         # places
         for name, p in self.probes.items():
             if self.probe_stale(name):
@@ -2277,6 +2493,11 @@ class Monitor:
                 res[s["id"]] = list(check_docker(s, hr[0] if hr else None))
         rnd = {"ts": int(time.time()), "services": res, "hosts": host_res,
                "ups": {i: f.result() for i, f in f_ups.items()}}
+        if self.inet_mon:
+            try:
+                rnd["internet"] = self.inet_mon.read(self.pool)
+            except Exception as e:  # noqa: BLE001
+                log("internet check failed:", repr(e))
         if self.ptero_client:
             try:
                 rnd["ptero"] = self.ptero_client.read()
@@ -2444,9 +2665,11 @@ class Monitor:
                 self._ups_state(meta, ts, res)
         if rows:
             self.store.write("INSERT INTO ups VALUES (?,?,?,?,?,?,?)", rows)
+        if isinstance(rnd.get("internet"), dict):
+            self._inet_round(prefix[:-1], ts, rnd["internet"], live)
 
     def tick(self):
-        has_local = any(self.cfg[k] for k in KINDS) or bool(self.public) or bool(self.ptero_client)
+        has_local = any(self.cfg[k] for k in KINDS) or bool(self.public) or bool(self.ptero_client) or bool(self.inet_mon)
         rnd = self.collect() if has_local else None
         if self.mode == "probe":
             if rnd:
@@ -2468,6 +2691,19 @@ class Monitor:
         if self.last_tick - self._last_prune > 3600:
             self.store.prune(int(self.cfg["general"]["retention_days"]))
             self._last_prune = self.last_tick
+        if self.mode == "server" and self.last_tick - self._last_forecast > 3600 and self.last_tick - self.started > 300:
+            self._last_forecast = self.last_tick
+            try:
+                with self.lock:
+                    self.alerter.batch = []
+                    try:
+                        self._forecasts(self.last_tick)
+                    finally:
+                        batch, self.alerter.batch = self.alerter.batch, None
+                        self._flush_alerts(batch)
+                    self._save_alert_state()
+            except Exception as e:  # noqa: BLE001
+                log("early warnings failed:", repr(e))
 
     def run(self):
         iv = self.cfg["general"]["interval"]
@@ -2578,6 +2814,10 @@ class Monitor:
                 self.take_managed(reply["managed"])
             if isinstance(reply, dict) and isinstance(reply.get("scan"), dict):
                 self._start_probe_scan(reply["scan"])
+            if isinstance(reply, dict) and isinstance(reply.get("speedtest"), str) and self.inet_mon \
+                    and reply["speedtest"] != self._speed_seen:
+                self._speed_seen = reply["speedtest"]
+                self.inet_mon.start_speedtest()
             if self._push_ok is not True:
                 log(f"reporting to {pr['server']} as '{pr['name']}'")
             self._push_ok = True
@@ -2654,6 +2894,9 @@ class Monitor:
             cur = self.discovery.get(name)
             if cur and cur["status"] == "requested":
                 reply["scan"] = {"id": cur["id"], "range": cur["range"]}
+            sreq = self._speed_req.get(name)
+            if sreq and time.time() - sreq[1] < 600:
+                reply["speedtest"] = sreq[0]
             return reply
 
     def check_probes(self):
@@ -2720,6 +2963,219 @@ class Monitor:
         r = self.store.q("SELECT MAX(ts) FROM checks WHERE sid=? AND up=?", (sid, int(not up)))
         return (r[0][0] + 1) if r and r[0][0] else now
 
+    # ---- early warnings ----
+    SMART_WORDS = {"realloc": "reallocated sectors", "pending": "sectors waiting to be reallocated",
+                   "uncorrectable": "uncorrectable sectors", "reported_uncorrect": "reported read errors",
+                   "media_errors": "media errors", "crc": "cable (CRC) errors"}
+
+    def _smart_state(self, h, name, data, now):
+        """Warn when a drive's error counters go up, and when an SSD is nearly worn out."""
+        hid = h["id"]
+        for dr in data.get("drives", []) or []:
+            if not isinstance(dr, dict) or not dr.get("dev"):
+                continue
+            dev = str(dr["dev"])[:60]
+            label = dev.replace("/dev/", "") + (f" ({dr['model']})" if dr.get("model") else "")
+            rises = []
+            for k, word in self.SMART_WORDS.items():
+                v = dr.get(k)
+                if not isinstance(v, int) or v < 0:
+                    continue
+                bk = f"{hid}|{dev}|{k}"
+                base = self.smart_base.get(bk)
+                if base is None or v < base:   # first sight, or the drive was swapped: just remember it
+                    self.smart_base[bk] = v
+                elif v > base:
+                    rises.append((bk, k, word, base, v))
+            # at most one message per drive a day, so a drive that is going fast doesn't flood you
+            if rises and now - self._smart_alerted.get((hid, dev), 0) > 86400:
+                self._smart_alerted[(hid, dev)] = now
+                bad = any(k != "crc" for _, k, *_ in rises)
+                txt = "; ".join(f"{word}: {v} (was {base})" for _, _, word, base, v in rises)
+                self.alerter.send("warning", hid, f"🟠 {name}: drive {label} {'is getting worse' if bad else 'has cable errors'}",
+                                  txt + (". This is often how a drive starts to fail. Make sure your backups are current."
+                                         if bad else ". Usually a loose or bad SATA cable rather than the drive."))
+                for bk, _, _, _, v in rises:
+                    self.smart_base[bk] = v
+                self._save_alert_state()
+            wear, spare = _num(dr.get("wear_pct")), _num(dr.get("spare_pct"))
+            if wear is not None:
+                self._flag(("wear", hid, dev), wear >= 90,
+                           ("warning", f"🟠 {name}: SSD {label} is {wear:.0f}% worn",
+                            "It has used up most of its rated writes. Plan to replace it."), None, hid)
+            if spare is not None:
+                self._flag(("spare", hid, dev), spare < 10,
+                           ("warning", f"🟠 {name}: SSD {label} is running out of spare blocks",
+                            f"{spare:.0f}% spare left. Plan to replace it."), None, hid)
+
+    def _forecasts(self, now):
+        """Hourly: which disks fill up soon at their current pace, and where memory keeps climbing."""
+        for hid, h in list(self.items["hosts"].items()):
+            st = self.host.get(hid) or {}
+            data = st.get("data") or {}
+            if not data or not st.get("online") or self.probe_stale(h.get("source")):
+                continue
+            name = self._label(h)
+            fc = {"disks": [], "mem": None, "ts": now}
+            alloc = {d.get("mount") for d in data.get("disks") or [] if isinstance(d, dict) and d.get("alloc")}
+            for mount, g in self._disk_growth(hid, now).items():
+                if mount in alloc:
+                    continue
+                days = g.get("full_days")
+                if days is not None:
+                    fc["disks"].append({"mount": mount, "full_days": days, "per_day": g["per_day"]})
+                key = ("fill", hid, mount)
+                soon = days is not None and (days < 14 if not self.flags.get(key) else days < 21)
+                if h.get("alert") is not False:
+                    self._flag(key, soon,
+                               ("warning", f"🟠 {name}: {mount} will be full in about {max(1, round(days or 0))} days",
+                                f"It grows by about {(g.get('per_day') or 0) / 1e9:.1f} GB a day (over the last week)."),
+                               (f"✅ {name}: {mount} is no longer filling up fast", ""), hid)
+            fc["mem"] = m = self._mem_trend(hid, now)
+            key = ("memcreep", hid)
+            creeping = bool(m and m["full_days"] is not None and (m["full_days"] < 7 if not self.flags.get(key) else m["full_days"] < 14))
+            if h.get("alert") is not False:
+                self._flag(key, creeping,
+                           ("warning", f"🟠 {name}: memory keeps climbing",
+                            f"{m['now']:.0f}% used, up about {m['per_day']:.1f} points a day for {m['days']:.0f} days. "
+                            f"At this pace it runs out in about {max(1, round(m['full_days'] or 0))} days. "
+                            "Often a program with a memory leak; a restart of it frees the memory." if creeping else ""),
+                           (f"✅ {name}: memory has stopped climbing", f"{m['now']:.0f}% used." if m else ""), hid)
+            self.forecast[hid] = fc
+
+    def _mem_trend(self, hid, now):
+        rows = self.store.q("SELECT (ts/1800)*1800 t, AVG(mem) FROM metrics WHERE hid=? AND ts>=? AND online=1 AND mem IS NOT NULL "
+                            "GROUP BY t ORDER BY t", (hid, now - 3 * 86400))
+        if len(rows) < 24 or rows[-1][0] - rows[0][0] < 86400:
+            return None   # less than a day of data: too early to tell
+        n = len(rows)
+        mx, my = sum(r[0] for r in rows) / n, sum(r[1] for r in rows) / n
+        sxx = sum((r[0] - mx) ** 2 for r in rows)
+        sxy = sum((r[0] - mx) * (r[1] - my) for r in rows)
+        syy = sum((r[1] - my) ** 2 for r in rows)
+        if not sxx:
+            return None
+        slope = sxy / sxx * 86400   # points a day
+        r2 = (sxy * sxy) / (sxx * syy) if syy else 0
+        cur = rows[-1][1]
+        # a steady climb (r² high), not one big jump or normal ups and downs
+        full = (95 - cur) / slope if slope > 0.5 and r2 > 0.6 and cur >= 50 and cur < 95 else None
+        return {"now": round(cur, 1), "per_day": round(slope, 2), "r2": round(r2, 2), "days": round((rows[-1][0] - rows[0][0]) / 86400, 1),
+                "full_days": None if full is None else round(full, 1)}
+
+    # ---- internet connection ----
+    def _site_label(self, site):
+        if site in self.probes:
+            return self.probes[site]["label"]
+        return self.cfg["general"]["location"] or "home"
+
+    def _inet_round(self, site, ts, d, live):
+        loss = _num(d.get("loss"))
+        if loss is None:
+            return
+        loss = max(0.0, min(100.0, loss))
+        ms, jit = _num(d.get("ms")), _num(d.get("jitter"))
+        self.store.write("INSERT INTO inet VALUES (?,?,?,?,?)", [(ts, site, ms, loss, jit)])
+        st = self.inet.setdefault(site, {})
+        label = self._site_label(site)
+        sp = d.get("speed")
+        if isinstance(sp, dict) and _num(sp.get("ts")):
+            row = (int(sp["ts"]), site, _num(sp.get("down")), _num(sp.get("up")), _num(sp.get("ms")),
+                   str(sp.get("error") or "")[:200] or None)
+            self.store.write("INSERT INTO speed VALUES (?,?,?,?,?,?)", [row])
+            st["speed"] = {"ts": row[0], "down": row[2], "up": row[3], "ms": row[4], "error": row[5]}
+            self._speed_req.pop(site, None)
+        # Outages are worked out from every round, also the ones a probe sends late:
+        # while the internet is down it can't report, so it sends them once it's back.
+        if loss >= 100:
+            st.setdefault("out_since", ts)
+            st["out_last"] = ts
+        elif st.get("out_since"):
+            start = st.pop("out_since")
+            st.pop("out_last", None)
+            if ts - start >= 90:
+                tz = self._tz()
+                hm = lambda t: datetime.datetime.fromtimestamp(t, tz).strftime("%H:%M")  # noqa: E731
+                self.alerter.send("warning", "inet:" + site, f"🌐 The internet at {label} was down",
+                                  f"For about {human_dur(ts - start)}, from {hm(start)} to {hm(ts)}.")
+        if not live:
+            return
+        st.update(ts=ts, ms=ms, loss=loss, jitter=jit, testing=bool(d.get("testing")) or bool(self._speed_req.get(site)))
+        if isinstance(d.get("targets"), dict):
+            st["targets"] = {str(k)[:40]: {kk: _num(v.get(kk)) for kk in ("ms", "loss", "jitter")}
+                             for k, v in list(d["targets"].items())[:4] if isinstance(v, dict)}
+        ip = d.get("ip")
+        try:
+            ip = str(ipaddress.ip_address(str(ip))) if ip else None
+        except ValueError:
+            ip = None
+        if ip and ip != st.get("ip"):
+            if st.get("ip"):
+                self.alerter.send("warning", "inet:" + site, f"🌐 New public IP at {label}",
+                                  f"{st['ip']} → {ip}. Update DNS records or firewall rules that use the old address.")
+            st["ip"], st["ip_since"] = ip, ts
+            self._save_alert_state()
+        recent = st.setdefault("recent", deque(maxlen=5))
+        recent.append((loss, ms))
+        net = self.cfg["internet"]
+        bad = False
+        part = [x for x in recent if x[0] < 100]   # full outages are reported on their own
+        if len(recent) == recent.maxlen and len(part) >= 4 and loss < 100:
+            avg_loss = sum(x[0] for x in part) / len(part)
+            lat = [x[1] for x in part if x[1] is not None]
+            avg_ms = sum(lat) / len(lat) if lat else None
+            bad = avg_loss >= float(net["loss_warn"]) or (avg_ms is not None and avg_ms >= float(net["latency_warn"]))
+            why = f"{avg_loss:.0f}% packet loss and {avg_ms or 0:.0f} ms on average over the last {len(part)} checks."
+        elif self.flags.get(("inet", site)) and loss >= 100:
+            bad = True   # down altogether: keep the flag, the outage message comes on its own
+        self._flag(("inet", site), bad,
+                   ("warning", f"🌐 The internet at {label} is unstable", why if bad and len(part) >= 4 and loss < 100 else ""),
+                   (f"🌐 The internet at {label} is stable again", ""), "inet:" + site)
+
+    def internet_state(self):
+        now = int(time.time())
+        out = []
+        for site, st in sorted(self.inet.items()):
+            if not st.get("ts"):
+                continue
+            if "speed" not in st:
+                r = self.store.q("SELECT ts, down, up, ms, err FROM speed WHERE site=? ORDER BY ts DESC LIMIT 1", (site,))
+                st["speed"] = dict(zip(("ts", "down", "up", "ms", "error"), r[0])) if r else None
+            day = self.store.q("SELECT COUNT(*), SUM(loss>=100), AVG(ms), AVG(loss) FROM inet WHERE site=? AND ts>=?",
+                               (site, now - 86400))[0]
+            stale = now - st["ts"] > 600 or self.probe_stale(site)
+            status = ("unknown" if stale else "down" if st["loss"] >= 100
+                      else "warn" if self.flags.get(("inet", site)) else "ok")
+            out.append({"site": site, "label": self._site_label(site), "ts": st["ts"], "status": status,
+                        "location": self.probes[site]["label"] if site in self.probes else self.cfg["general"]["location"],
+                        "ms": st.get("ms"), "loss": st.get("loss"), "jitter": st.get("jitter"), "targets": st.get("targets") or {},
+                        "ip": st.get("ip"), "ip_since": st.get("ip_since"), "speed": st.get("speed"),
+                        "testing": bool(st.get("testing")) and now - st["ts"] < 900,
+                        "uptime_24h": round(100 * (1 - (day[1] or 0) / day[0]), 2) if day[0] else None,
+                        "ms_24h": None if day[2] is None else round(day[2], 1),
+                        "loss_24h": None if day[3] is None else round(day[3], 2),
+                        "muted_until": self._mute_until("inet:" + site)})
+        return out
+
+    def _inet_outages(self, site, since, now):
+        """No internet (every ping lost) and no data (nothing reported: power, the probe, or the line)."""
+        rows = self.store.q("SELECT ts, loss FROM inet WHERE site=? AND ts>=? ORDER BY ts", (site, since))
+        iv = (self.probes.get(site) or {}).get("interval") or self.cfg["general"]["interval"]
+        out, start, prev = [], None, None
+        for ts, loss in rows:
+            if prev is not None and ts - prev > max(3 * iv, 300):
+                out.append({"start": prev, "end": ts, "kind": "nodata"})
+            if loss >= 100 and start is None:
+                start = ts
+            elif loss < 100 and start is not None:
+                out.append({"start": start, "end": ts, "kind": "down"})
+                start = None
+            prev = ts
+        if start is not None:
+            out.append({"start": start, "end": None, "kind": "down"})
+        out = [o for o in out if (o["end"] or now) - o["start"] >= 60]
+        return sorted(out, key=lambda o: o["start"], reverse=True)[:50]
+
     def _flag(self, key, on, on_msg, off_msg, ref):
         """Send on_msg when a condition starts and off_msg when it clears."""
         if on and not self.flags.get(key):
@@ -2776,6 +3232,7 @@ class Monitor:
             hot = t >= lim if not self.flags.get(key) else t >= lim - 3
             self._flag(key, hot, ("warning", f"🟠 {name}: drive {dr.get('dev')} is hot", f"{t:.0f} °C, above your {lim} °C limit."),
                        (f"✅ {name}: drive {dr.get('dev')} has cooled down", f"Now {t:.0f} °C."), hid)
+        self._smart_state(h, name, data, now)
         for item in data.get("health", []) or []:
             if not isinstance(item, dict) or not item.get("name"):
                 continue
@@ -2895,7 +3352,7 @@ class Monitor:
                 "watts": st.get("watts"), "ping": st.get("ping"), "checked": st.get("checked"),
                 "disk_warn": h["disk_warn"], "temp_warn": h["temp_warn"], "drive_temp_warn": h.get("drive_temp_warn", 55),
                 "has_power": bool(h.get("has_power")), "ui": bool(h.get("ui")), "muted_until": self._mute_until(h["id"]),
-                "shared": h["id"] in self.layout["public"],
+                "shared": h["id"] in self.layout["public"], "forecast": self.forecast.get(h["id"]), "addr": h.get("addr") or "",
             })
         self._annotate_ptero(out_h)
         self._link_containers(out_s, out_h)
@@ -2916,7 +3373,8 @@ class Monitor:
         return {"title": self.cfg["general"]["title"], "now": now, "interval": self.cfg["general"]["interval"],
                 "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
-                "can_edit": self.can_edit, "pterodactyl": self.ptero_state(), "versions": self.versions_state(), "mute_all": self._mute_until("*"),
+                "can_edit": self.can_edit, "pterodactyl": self.ptero_state(), "versions": self.versions_state(), "mute_all": self._mute_until("*"), "auth": bool(self.cfg["general"]["password"]),
+                "internet": self.internet_state(),
                 "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
 
     # ---- Discord commands ----
@@ -2964,6 +3422,8 @@ class Monitor:
                 return self._vms_card()
             if cmd in ("backups", "backup"):
                 return self._backups_card()
+            if cmd in ("internet", "net", "wan", "ping", "speed"):
+                return self._internet_card()
             if cmd in ("alerts", "events", "history", "log"):
                 return self._alerts_card()
             if cmd in ("mutes", "muted", "paused"):
@@ -3011,6 +3471,12 @@ class Monitor:
                 return self._host_card(rest) if rest in self.items["hosts"] else self._service_card(rest)
         if kind == "refresh":
             return self.discord_command(rest)
+        if kind == "speedtest":
+            try:
+                self.manage({"op": "speedtest", "site": rest})
+            except ValueError as e:
+                return f"Couldn't start it: {e}"
+            return "⏱️ Speed test started. It takes about a minute; `/internet` shows the result."
         return "That button is from an older version."
 
     def mute_target(self, ref):
@@ -3053,7 +3519,8 @@ class Monitor:
         rows = [("/status", "what's down, offline or needs a look"), ("/host", "one machine: CPU, memory, disks, updates, VMs, containers"),
                 ("/service", "one service: state, response time, uptime, outages"), ("/players", "who's on your Minecraft servers"),
                 ("/containers", "Docker containers, stopped ones first"), ("/vms", "Proxmox VMs and LXCs"),
-                ("/backups", "last backup run and old backups"), ("/alerts", "the last alerts"),
+                ("/backups", "last backup run and old backups"), ("/internet", "home internet: latency, speed, outages"),
+                ("/alerts", "the last alerts"),
                 ("/mute", "pause alerts (a host includes its services)"), ("/unmute", "turn them back on"),
                 ("/mutes", "what's paused"), ("/updates", "machines on an older version")]
         return {"title": "What I can do", "color": self.PLUM,
@@ -3106,11 +3573,14 @@ class Monitor:
             bad = [x for x in d.get("health") or [] if isinstance(x, dict) and x.get("ok") is False]
             if bad:
                 f.append(("Health", "\n".join(f"⚠️ {x.get('name')}: {x.get('detail') or ''}" for x in bad[:5]), False))
+            warn = self._early_lines(hid, d)
+            if warn:
+                f.append(("Early warnings", "\n".join(warn[:5]), False))
         else:
             f.append(("Offline", f"{st.get('err') or 'No answer'}" + (f"\nsince <t:{int(st['since'])}:R>" if st.get("since") else ""), False))
         if self.is_muted(hid):
             f.append(("Alerts", f"🔕 paused until <t:{self.layout['mute'].get(hid) or self.layout['mute'].get('*')}:t>", True))
-        color = self.RED if online is False else self.AMBER if any(n in ("Health",) for n, _, _ in f) else self.GREEN if online else self.PLUM
+        color = self.RED if online is False else self.AMBER if any(n in ("Health", "Early warnings") for n, _, _ in f) else self.GREEN if online else self.PLUM
         return {"title": f"{dot} {m['name']}", "description": " · ".join(sub), "color": color, "url": self._open_url(hid, "host"),
                 "fields": f, "buttons": [("Mute 1 h", f"mute:{hid}:1h"), ("Mute 1 day", f"mute:{hid}:1d"), ("Refresh", f"refresh:host {hid}")]}
 
@@ -3227,6 +3697,53 @@ class Monitor:
         if not parts:
             return "No backup info yet. It comes from the proxmox agent."
         return {"title": "💾 Backups", "color": worst, "description": "\n\n".join(parts)[:4000]}
+
+    def _early_lines(self, hid, d):
+        fc, out = self.forecast.get(hid) or {}, []
+        for x in fc.get("disks") or []:
+            if x.get("full_days") is not None and x["full_days"] < 30:
+                out.append(f"💽 {x['mount']} full in ~{max(1, round(x['full_days']))} days")
+        m = fc.get("mem")
+        if m and m.get("full_days") is not None:
+            out.append(f"🧠 memory climbing {m['per_day']:.1f} points/day ({m['now']:.0f}% now)")
+        for dr in d.get("drives") or []:
+            if not isinstance(dr, dict):
+                continue
+            bad = [f"{dr[k]} {w}" for k, w in self.SMART_WORDS.items() if isinstance(dr.get(k), int) and dr[k] > 0]
+            if isinstance(dr.get("wear_pct"), int) and dr["wear_pct"] >= 80:
+                bad.append(f"{dr['wear_pct']}% worn")
+            if bad:
+                out.append(f"🩺 {str(dr.get('dev', '')).replace('/dev/', '')}: " + ", ".join(bad))
+        return out
+
+    def _internet_card(self):
+        L = self.internet_state()
+        if not L:
+            return "No internet measurements yet. They come from the home probe (or a server without probes)."
+        parts, worst, buttons = [], self.GREEN, []
+        for n in L:
+            dot = {"ok": "🟢", "warn": "🟠", "down": "🔴"}.get(n["status"], "⚪")
+            if n["status"] in ("down", "warn"):
+                worst = self.RED if n["status"] == "down" or worst == self.RED else self.AMBER
+            line = (f"**{dot} {n['label']}**\n{_fmt_ms(n['ms'])} latency · {n['loss']:g}% loss"
+                    + (f" · {n['jitter']:g} ms jitter" if n.get("jitter") is not None else ""))
+            if n.get("uptime_24h") is not None:
+                line += f"\n{n['uptime_24h']:g}% online in the last 24 hours"
+            sp = n.get("speed") or {}
+            if n.get("testing"):
+                line += "\n⏱️ speed test running…"
+            elif sp.get("down") is not None:
+                line += f"\n⬇️ {sp['down']:.0f} Mbit/s · ⬆️ {sp['up'] or 0:.0f} Mbit/s, <t:{int(sp['ts'])}:R>"
+            if n.get("ip"):
+                line += f"\npublic IP `{n['ip']}`"
+            outs = [o for o in self._inet_outages(n["site"], int(time.time()) - 7 * 86400, int(time.time())) if o["kind"] == "down"]
+            if outs:
+                line += f"\n{len(outs)} outage{'s' if len(outs) != 1 else ''} in 7 days, last <t:{int(outs[0]['start'])}:R>"
+            parts.append(line)
+            if not n.get("testing") and (n["site"] in self.probes or (not n["site"] and self.inet_mon)):
+                buttons.append((f"Speed test{' ' + n['label'] if len(L) > 1 else ''}"[:80], f"speedtest:{n['site']}"))
+        return {"title": "🌐 Internet", "color": worst, "description": "\n\n".join(parts)[:4000],
+                "url": self._open_url(L[0]["site"], "internet"), "buttons": (buttons + [("Refresh", "refresh:internet")])[:5]}
 
     def _alerts_card(self):
         rows = self.store.q("SELECT ts, level, title FROM events ORDER BY ts DESC LIMIT 12")
@@ -3499,6 +4016,10 @@ class Monitor:
             rows = self.store.q("SELECT (ts/?)*? t, AVG(cpu), AVG(mem), AVG(netin), AVG(netout) FROM guests "
                                 "WHERE hid=? AND gid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, hid, int(gid), since))
             cols = ["cpu", "mem", "netin", "netout"]
+        elif kind == "inet":
+            rows = self.store.q("SELECT (ts/?)*? t, AVG(ms), MAX(ms), AVG(loss), MAX(loss), AVG(jitter) FROM inet "
+                                "WHERE site=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
+            cols = ["ms", "ms_max", "loss", "loss_max", "jitter"]
         elif kind == "ups":
             rows = self.store.q("SELECT (ts/?)*? t, AVG(load), AVG(watts), AVG(charge), AVG(onbatt) "
                                 "FROM ups WHERE uid=? AND ts>=? GROUP BY t ORDER BY t", (b, b, ident, since))
@@ -3552,6 +4073,24 @@ class Monitor:
             out["summary"] = {k: (None if v is None else round(v, 1)) for k, v in zip(keys, r)}
             if out["summary"]["watts_avg"] is not None:
                 out["summary"]["kwh_month"] = round(out["summary"]["watts_avg"] * 24 * 30 / 1000, 1)
+        elif kind == "inet":
+            if ident not in self.inet:
+                return None
+            for k, (sp, _) in RANGES.items():
+                r = self.store.q("SELECT COUNT(*), SUM(loss>=100) FROM inet WHERE site=? AND ts>=?", (ident, now - sp))[0]
+                out.setdefault("uptime", {})[k] = round(100 * (1 - (r[1] or 0) / r[0]), 3) if r[0] else None
+            rows = self.store.q("SELECT ts, CASE WHEN loss>=100 THEN 0 ELSE 1 END FROM inet WHERE site=? AND ts>=? ORDER BY ts",
+                                (ident, now - 30 * 86400))
+            out["daily"] = self._daily(rows, now)
+            out["outages"] = self._inet_outages(ident, now - 30 * 86400, now)
+            ms = sorted(r[0] for r in self.store.q("SELECT ms FROM inet WHERE site=? AND ts>=? AND ms IS NOT NULL", (ident, now - span)))
+            if ms:
+                pick = lambda p: round(ms[min(len(ms) - 1, int(p * len(ms)))], 1)  # noqa: E731
+                out["ms"] = {"avg": round(sum(ms) / len(ms), 1), "min": round(ms[0], 1), "p50": pick(0.5), "p95": pick(0.95),
+                             "max": round(ms[-1], 1), "n": len(ms)}
+            out["speeds"] = [dict(zip(("ts", "down", "up", "ms", "error"), r)) for r in self.store.q(
+                "SELECT ts, down, up, ms, err FROM speed WHERE site=? ORDER BY ts DESC LIMIT 60", (ident,))]
+            ident = "inet:" + ident
         else:
             return None
         ev = self.store.q("SELECT ts, level, title, body FROM events WHERE (ref=? OR ref LIKE ?) AND ts>=? ORDER BY ts DESC LIMIT 30",
@@ -3657,6 +4196,54 @@ def make_handler(mon, cfg):
     plan_file = os.path.join(cfg["general"]["data_dir"], "plan.json")
     plan_lock = threading.Lock()
 
+    # Logging in sets a signed cookie, so the page works as an installed phone app
+    # (which can't show the browser's password box). The key changes with the
+    # password, so changing the password logs every device out.
+    key_file = os.path.join(cfg["general"]["data_dir"], "session.key")
+    secret = b""
+    if pw:
+        try:
+            with open(key_file, "rb") as f:
+                secret = f.read()
+        except OSError:
+            pass
+        if len(secret) < 32:
+            secret = os.urandom(32)
+            fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(secret)
+    sess_key = hmac.new(secret, pw.encode(), hashlib.sha256).digest()
+    login_fails = deque(maxlen=50)
+    login_lock = threading.Lock()
+    STATIC = {"/sw.js": ("sw.js", "text/javascript; charset=utf-8"), "/offline.html": ("offline.html", "text/html; charset=utf-8"),
+              "/icons/icon-192.png": ("icons/icon-192.png", "image/png"), "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+              "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+              "/icons/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+              "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png")}
+
+    def make_session(days):
+        exp = int(time.time() + days * 86400)
+        return f"{exp}.{hmac.new(sess_key, str(exp).encode(), hashlib.sha256).hexdigest()}"
+
+    def session_ok(v):
+        exp, _, sig = (v or "").partition(".")
+        if not exp.isdigit() or int(exp) < time.time():
+            return False
+        return hmac.compare_digest(sig, hmac.new(sess_key, exp.encode(), hashlib.sha256).hexdigest())
+
+    def safe_next(n):
+        n = str(n or "")
+        return n if n.startswith("/") and not n.startswith("//") and "\\" not in n and len(n) < 300 else "./"
+
+    def manifest():
+        t = cfg["general"]["title"]
+        return json.dumps({
+            "name": f"{t} status", "short_name": t[:12], "start_url": "./", "scope": "./", "display": "standalone",
+            "background_color": "#1a0f1f", "theme_color": "#1a0f1f", "description": "Live status of your homelab",
+            "icons": [{"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                      {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]}).encode()
+
     class H(BaseHTTPRequestHandler):
         server_version = UA
 
@@ -3671,8 +4258,55 @@ def make_handler(mon, cfg):
             self.end_headers()
             self.wfile.write(body)
 
-        def _authed(self):
+        def _cookie(self):
+            c = http.cookies.SimpleCookie()
+            try:
+                c.load(self.headers.get("Cookie", ""))
+            except http.cookies.CookieError:
+                return ""
+            m = c.get("hd_session")
+            return m.value if m else ""
+
+        def _login_page(self, code=200, nxt="./", err=""):
+            with open(os.path.join(web_dir, "login.html"), encoding="utf-8") as f:
+                page = f.read()
+            esc = lambda x: str(x).replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")  # noqa: E731
+            page = page.replace("{{TITLE}}", esc(cfg["general"]["title"])).replace("{{NEXT}}", esc(nxt)).replace("{{ERROR}}", esc(err))
+            self._send(code, page.encode(), "text/html; charset=utf-8")
+
+        def _login(self):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = -1
+            if not 0 < n <= 4096:
+                return self._send(413, b"Too large", "text/plain")
+            form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+            nxt = safe_next(form.get("next", [""])[0])
             if not pw:
+                return self._send(303, b"", "text/plain", {"Location": nxt})
+            now = time.time()
+            with login_lock:
+                recent = [t for t in login_fails if now - t < 600]
+            if len(recent) >= 10:
+                return self._login_page(429, nxt, "Too many wrong passwords. Wait a few minutes and try again.")
+            given = form.get("password", [""])[0]
+            if not hmac.compare_digest(given.encode(), pw.encode()):
+                with login_lock:
+                    login_fails.append(now)
+                time.sleep(1)
+                log(f"wrong password on the login page from {self.headers.get('X-Forwarded-For') or self.client_address[0]}")
+                return self._login_page(401, nxt, "That password isn't right.")
+            remember = form.get("remember", [""])[0] == "1"
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "") == "https" else ""
+            cookie = (f"hd_session={make_session(90 if remember else 1)}; Path=/; HttpOnly; SameSite=Lax{secure}"
+                      + ("; Max-Age=7776000" if remember else ""))
+            self._send(303, b"", "text/plain", {"Location": nxt, "Set-Cookie": cookie})
+
+        def _authed(self, page=False):
+            if not pw:
+                return True
+            if session_ok(self._cookie()):
                 return True
             h = self.headers.get("Authorization", "")
             if h.startswith("Basic "):
@@ -3682,7 +4316,11 @@ def make_handler(mon, cfg):
                         return True
                 except Exception:  # noqa: BLE001
                     pass
-            self._send(401, b"Login required", "text/plain", {"WWW-Authenticate": 'Basic realm="homelab"'})
+            if page:   # a person opening the page: show the login form
+                path = urllib.parse.urlparse(self.path).path
+                self._send(303, b"", "text/plain", {"Location": "login?next=" + urllib.parse.quote(path)})
+            else:      # scripts can still use the password with HTTP basic auth
+                self._send(401, b'{"error":"Log in first."}')
             return False
 
         def do_GET(self):
@@ -3692,6 +4330,21 @@ def make_handler(mon, cfg):
             if u.path in ("/favicon.ico", "/favicon.svg"):   # open, so the browser tab gets it before the login
                 with open(os.path.join(web_dir, "favicon.svg"), "rb") as f:
                     return self._send(200, f.read(), "image/svg+xml")
+            # the parts an installed app needs before you log in: icons, manifest, offline page
+            if u.path in STATIC:
+                name, ctype = STATIC[u.path]
+                with open(os.path.join(web_dir, name), "rb") as f:
+                    return self._send(200, f.read(), ctype)
+            if u.path == "/manifest.webmanifest":
+                return self._send(200, manifest(), "application/manifest+json")
+            if u.path == "/login":
+                nxt = safe_next(urllib.parse.parse_qs(u.query).get("next", ["/"])[0])
+                if not pw or session_ok(self._cookie()):
+                    return self._send(303, b"", "text/plain", {"Location": nxt})
+                return self._login_page(200, nxt)
+            if u.path == "/logout":
+                return self._send(303, b"", "text/plain", {"Location": "login",
+                                  "Set-Cookie": "hd_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"})
             # The public status page: open to anyone, shows only what you shared.
             if u.path in ("/status", "/status/"):
                 with open(os.path.join(web_dir, "status.html"), "rb") as f:
@@ -3703,7 +4356,7 @@ def make_handler(mon, cfg):
                         cache["pt"] = time.time()
                     body = cache["pbody"]
                 return self._send(200, body)
-            if not self._authed():
+            if not self._authed(page=u.path in ("/", "/index.html", "/planner", "/planner/")):
                 return
             if u.path in ("/", "/index.html"):
                 with open(os.path.join(web_dir, "index.html"), "rb") as f:
@@ -3745,6 +4398,8 @@ def make_handler(mon, cfg):
 
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
+            if path == "/login":
+                return self._login()
             if path == "/api/manage":
                 return self._manage()
             if path == "/api/plan":

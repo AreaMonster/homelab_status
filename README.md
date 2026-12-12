@@ -241,6 +241,50 @@ Every 6 hours each agent counts the package updates waiting (apt, which covers P
 
 These show on the host card, in the host's details and under "Needs attention" (reboots and security updates), and the weekly Discord report lists them per host. The counts use the package lists from the machine's last `apt update`; most systems refresh them daily on their own.
 
+## Internet at home
+
+The home probe (or a server that has no probes, because then it is the home) measures your internet connection:
+
+- **Every check:** 5 pings each to 1.1.1.1 and 8.8.8.8, giving latency, packet loss and jitter.
+- **Every 10 minutes:** your public IP address. You get a Discord alert when it changes, with the old and new address, so you know to update DNS records or firewall rules.
+- **Once a day:** a speed test against Cloudflare's speed test servers (about 25 MB down and 12 MB up, so roughly 1 GB a month). The **Run speed test** button on the Internet card, or the button under the bot's `/internet` card, runs one right away.
+- **Outages:** while the internet is down the probe can't report, so it keeps its results and sends them once it's back. You then get one message saying how long the internet was down and when. The details page lists every outage of the last 30 days, and the weekly report has the week's uptime, outages and average speed.
+- **Unstable connection:** an alert when packet loss averages 10% or more, or latency 150 ms or more, over 5 checks in a row.
+
+Settings go under `[internet]` in config.toml, all optional:
+
+```toml
+[internet]
+# enabled = true                 # "auto" (default): on for a probe and for a server without probes
+# targets = ["1.1.1.1", "8.8.8.8"]
+# speedtest_hours = 24           # 0 = only when you press the button
+# speedtest_mb = 25              # download size; the upload is half of it
+# ip_url = "https://api.ipify.org"   # "" = don't look up the public IP
+# loss_warn = 10                 # these two are read by the server
+# latency_warn = 150
+```
+
+## Early warnings
+
+Once an hour the server looks at the trends, to warn you before something breaks:
+
+- **Disks filling up:** a disk that will be full in under 14 days at its pace over the last week. The details page shows "Full in" for every disk.
+- **Memory creeping up:** memory use that has climbed steadily for a day or more and will run out within a week. A steady climb like that is usually a program leaking memory, and restarting that program fixes it.
+- **Drives getting worse:** the agents read the SMART counters that rise before a drive fails (reallocated, pending and uncorrectable sectors, NVMe media errors) and how worn an SSD is. You get an alert when a counter goes up (at most once a day per drive), when an SSD is 90% worn or when its spare blocks run low. Rising CRC errors usually mean a bad SATA cable rather than the drive. The drive table in the host's details shows the counters. This needs the baremetal or proxmox agent version and smartmontools.
+
+They show under **Early warnings** in the host's details, in "Needs attention", on the bot's `/host` card and in the weekly report.
+
+## Install it as an app
+
+The page can be installed on your phone like an app, with its own icon and no browser bars:
+
+- **iPhone or iPad:** open the dashboard in Safari, tap Share, then **Add to Home Screen**.
+- **Android:** open it in Chrome, tap the menu, then **Install app** (or **Add to Home screen**).
+
+It needs HTTPS, which the VPS setup already has. With a `password` set, the page now shows a login form instead of the browser's password box, which an installed app can't show. "Keep me logged in" keeps you logged in for 90 days on that device; **Log out** is at the bottom of the page. Changing the password logs every device out. After 10 wrong passwords in 10 minutes the login refuses for a while. Scripts can still use the password with HTTP basic auth (`curl -u x:password`).
+
+The app always loads live data; when your phone is offline it shows a short "can't reach your dashboard" page instead of a browser error.
+
 ## How fresh the data is
 
 Each place runs its checks every `interval` seconds (60 by default, in config.toml), and the page asks for new results every 15 seconds and right away when you come back to the tab. The line under the headline says when each place last reported. Pick **1 hour** for charts with one point per minute; the longer ranges average over 5 minutes or more, so they move slowly. For faster updates set `interval = 30` (or lower) in the probe's config.toml. If a round takes longer than the interval, usually because something doesn't answer and the check waits for its timeout, the log says so.
@@ -286,6 +330,7 @@ The Homelab planner lives at `/planner` (the "Planner" button on the page). It's
 - **Bring your old plan over:** in the old planner, open Import / export and download the JSON. In `/planner`, open Import / export and load that file, then press Save plan.
 - **Add it to the dashboard:** in "Add or edit checks", press "From your plan". It lists owned gear that has an IP address and the services on it, and you add them one at a time or all at once. Servers, NAS boxes, mini PCs and Pis become agent hosts, switches and routers become ping hosts, and services get the right check from their port (https for 443, 8006, 8443 and similar, a port check for SSH or DNS, a Minecraft check for 25565 and 25577, http otherwise). What's already on the page shows as "Added". Planned and wishlist gear is left out.
 - If two devices edit the plan at once, the second save is refused instead of overwriting the first. Export your version, reload and import it again if you want to keep it.
+- **Live status:** the planner shows what the dashboard sees, refreshed every 30 seconds. The LEDs on your gear, in the rack, on the shelf and in the room's 3D view, turn green (online), amber (needs a look), red and blinking (offline) or grey (no data). Hover one for CPU, memory and power. Gear is matched to a dashboard host by its IP address or name; pick the host by hand under **Dashboard host** in the device's settings if they differ, or "Don't link". The Power tab adds what your smart plugs and UPS measure right now next to your estimates.
 
 ## Discord DMs
 
@@ -325,6 +370,7 @@ The dashboard server stays connected to Discord, so the bot answers right away, 
 - `/containers`: Docker containers on every host (or one), stopped and unhealthy ones first
 - `/vms`: Proxmox VMs and LXCs
 - `/backups`: last backup run and VMs without a recent backup
+- `/internet`: your home internet: latency, packet loss, last speed test, public IP and outages, with a **Speed test** button
 - `/alerts`: the last alerts
 - `/mute`: pause alerts. Start typing a host or service name and pick it, or pick "Everything", then choose how long (1 hour if you leave it out). A muted host also mutes the services on it.
 - `/unmute`, `/mutes`, `/updates`, `/help`
@@ -358,11 +404,12 @@ After you edit config.toml, restart the container with `docker compose restart`.
 ## API
 
 - `GET /api/state` returns the live status of everything, plus 24 hours of hourly uptime per service and recent alerts.
-- `GET /api/history?type=service|host|ups&id=<id>&range=24h|7d|30d` returns the time series behind the charts.
+- `GET /api/history?type=service|host|ups|inet&id=<id>&range=1h|24h|7d|30d` returns the time series behind the charts.
 - `POST /api/push` is where probes send their results, using `Authorization: Bearer <token>`. The reply carries the probe's hosts and services from the page when they've changed.
 - `GET /api/manage` and `POST /api/manage` back the editor and the network scan. Writes need the page password and an `X-Homelab-Edit: 1` header, so other websites can't make your browser change things.
 - `GET /api/plan` and `POST /api/plan` load and save the planner's plan (`{base, plan}`; a save based on an older copy gets 409). Same rules as the editor.
 - `GET /healthz` returns `ok`.
+- `POST /login` takes the page password from a form and sets a session cookie; `GET /logout` clears it.
 - `GET /status` and `GET /api/public` are the public status page and its data. They need no password and only contain what you shared.
 
 Open the page with `?demo` to see it with example data.

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Log in · {{TITLE}}</title>
+<meta name="theme-color" content="#1a0f1f">
+<link rel="icon" href="favicon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(1200px 600px at 50% -10%,#3a2440,#1a0f1f 60%);color:#fff;font:16px/1.5 Inter,system-ui,sans-serif;padding:24px}
+form{width:min(100%,360px);background:#241729;border:1px solid #433148;border-radius:18px;padding:28px 24px 24px;box-shadow:0 20px 60px #0008}
+.logo{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+.logo img{width:44px;height:44px}
+h1{font:500 22px/1.2 "Inter Tight",Inter,system-ui,sans-serif;margin:0}
+.sub{color:#c4b4cf;font-size:14px;margin:2px 0 0}
+label{display:block;font-size:14px;color:#c4b4cf;margin-bottom:6px}
+input{width:100%;font:inherit;font-size:17px;color:#fff;background:#1a0f1f;border:1px solid #433148;border-radius:10px;padding:12px 14px;min-height:48px}
+input:focus{outline:2px solid #ff8fa3;outline-offset:1px;border-color:transparent}
+.remember{display:flex;align-items:center;gap:8px;margin:14px 0 18px;color:#c4b4cf;font-size:14px}
+.remember input{width:18px;height:18px;min-height:0;accent-color:#ff8fa3}
+button{width:100%;font:600 16px Inter,system-ui,sans-serif;color:#1a0f1f;background:#ff8fa3;border:0;border-radius:10px;min-height:48px;cursor:pointer}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.err{color:#ff8fa3;font-size:14px;margin:10px 0 0;min-height:1.5em}
+</style>
+</head>
+<body>
+<form method="post" action="login">
+  <div class="logo"><img src="icons/icon-192.png" alt=""><div><h1>{{TITLE}}</h1><p class="sub">Homelab status</p></div></div>
+  <input type="hidden" name="next" value="{{NEXT}}">
+  <input type="text" name="username" autocomplete="username" value="homelab" hidden aria-hidden="true" tabindex="-1">
+  <label for="pw">Password</label>
+  <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+  <label class="remember"><input type="checkbox" name="remember" value="1" checked> Keep me logged in on this device</label>
+  <button type="submit">Log in</button>
+  <p class="err" role="alert">{{ERROR}}</p>
+</form>
+<script>// keep a link to one host or service (#host=…) through the login
+if(location.hash){const n=document.querySelector('[name=next]');if(!n.value.includes('#'))n.value+=location.hash;}</script>
+</body>
+</html>
