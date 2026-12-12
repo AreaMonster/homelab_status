@@ -46,9 +46,25 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.12.2"   # bump together with agent/agent.py and the VERSION file on every release
+VERSION = "2026.12.12.2"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
+AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
+AGENT_VER_RE = re.compile(r'^VERSION = "([0-9.]+)"', re.M)
+
+
+def bundled_agent_version():
+    """The agent version shipped next to this collector (the newest this copy knows of)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, "agent", "agent.py"), os.path.join(here, "..", "agent", "agent.py")):
+        try:
+            with open(p) as f:
+                m = AGENT_VER_RE.search(f.read(8000))
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+    return ""
 
 
 def ver_key(v):
@@ -1655,6 +1671,7 @@ class Monitor:
         self.discovery = {}         # site -> latest scan: id, range, status, msg, ts, devices
         self._push_lock = threading.Lock()
         self.latest, self._latest_checked = VERSION, 0
+        self.latest_agent = bundled_agent_version()
         self._push_failed_since, self._server_alerted = None, False
         self._disc_pending = None   # probe: scan news to send with the next report
         self._scan_seen = None
@@ -2430,7 +2447,11 @@ class Monitor:
             code, body = http_get(LATEST_URL, timeout=10, verify=True, limit=200)
             v = body.decode().strip()
             if code == 200 and ver_key(v):
-                self.latest = v
+                self.latest = max(v, self.latest, key=ver_key)
+            code, body = http_get(AGENT_URL, timeout=10, verify=True, limit=8000)
+            m = AGENT_VER_RE.search(body.decode("utf-8", "replace"))
+            if code == 200 and m:
+                self.latest_agent = max(m.group(1), self.latest_agent, key=ver_key)
         except Exception:  # noqa: BLE001  offline or GitHub down: try again later
             pass
 
@@ -2976,7 +2997,8 @@ class Monitor:
 
     def outdated(self):
         """Machines behind the newest version, with the command that updates each."""
-        latest = ver_key(self.versions()["latest"])
+        v = self.versions()
+        latest, latest_agent = ver_key(v["latest"]), ver_key(v["latest_agent"])
         rows = []
         if ver_key(VERSION) < latest:
             rows.append({"name": "This server" + (" (VPS)" if self.probes else ""), "version": VERSION,
@@ -2991,7 +3013,7 @@ class Monitor:
             d = st.get("data") or {}
             if m.get("kind") != "agent" or not st.get("online"):
                 continue
-            if ver_key(d.get("agent_version")) < latest:
+            if ver_key(d.get("agent_version")) < latest_agent:
                 prof = d.get("profile") or "vm"
                 sudo = "" if prof == "proxmox" else "sudo "
                 rows.append({"name": m["name"], "version": str(d.get("agent_version") or ""),
@@ -3001,10 +3023,10 @@ class Monitor:
     def versions(self):
         """What runs where, and the newest version, so the page can say what to update."""
         probes = {n: {"label": p["label"], "version": p.get("app_version") or ""} for n, p in self.probes.items()}
-        seen = [VERSION, self.latest] + [p["version"] for p in probes.values()]
-        seen += [str((st.get("data") or {}).get("agent_version") or "") for st in self.host.values()]
-        latest = max(seen, key=ver_key)
-        return {"latest": latest, "server": VERSION, "server_has_probes": bool(self.probes), "probes": probes}
+        latest = max([VERSION, self.latest] + [p["version"] for p in probes.values()], key=ver_key)
+        agents = [self.latest_agent] + [str((st.get("data") or {}).get("agent_version") or "") for st in self.host.values()]
+        return {"latest": latest, "latest_agent": max(agents, key=ver_key), "server": VERSION,
+                "server_has_probes": bool(self.probes), "probes": probes}
 
     def versions_state(self):
         return {**self.versions(), "outdated": self.outdated()}

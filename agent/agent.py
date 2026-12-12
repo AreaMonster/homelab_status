@@ -55,7 +55,7 @@ REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiser
 PROFILES = ("vm", "baremetal", "proxmox")
 SKIP_MOUNT_PREFIXES = ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers", "/run", "/proc", "/sys")
 
-VERSION = "2026.12.12.2"   # bump together with dashboard/collector.py and the VERSION file
+VERSION = "2026.12.12"   # bump only when this file changes; the dashboard compares agents with this
 
 
 def _p(path):
