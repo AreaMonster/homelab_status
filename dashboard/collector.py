@@ -45,7 +45,17 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-UA = "homelab-dash/1"
+VERSION = "2026.12.12"   # bump together with agent/agent.py and the VERSION file on every release
+UA = f"homelab-dash/{VERSION}"
+LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
+
+
+def ver_key(v):
+    """'2026.12.12.2' -> (2026, 12, 12, 2); anything unknown sorts first."""
+    try:
+        return tuple(int(x) for x in str(v or "").split("."))
+    except ValueError:
+        return ()
 DISCORD_UA = "DiscordBot (https://github.com/AreaMonster/homelab_status, 1)"
 RANGES = {"1h": (3600, 60), "24h": (86400, 300), "7d": (7 * 86400, 1800), "30d": (30 * 86400, 7200)}
 
@@ -80,6 +90,8 @@ def load_config(path):
     g.setdefault("title", "Homelab")
     g.setdefault("listen", "0.0.0.0:8088")
     g.setdefault("interval", 60)
+    g.setdefault("update_check", True)     # ask GitHub every 6 hours which version is newest
+    g.setdefault("heartbeat_url", "")      # e.g. a healthchecks.io ping URL, called after every round
     g.setdefault("retention_days", 35)
     g.setdefault("data_dir", os.environ.get("HOMELAB_DASH_DATA", os.path.join(HERE, "data")))
     g.setdefault("password", "")
@@ -1029,7 +1041,9 @@ class Alerter:
             out.append("email")
         return out
 
-    def send(self, level, ref, title, body, record=True):
+    batch = None   # while a round is being taken in: alerts wait here, then go out grouped
+
+    def send(self, level, ref, title, body, record=True, kind=None):
         paused = bool(self.muted and self.muted(ref))
         if paused:
             body += " Not sent: alerts are paused for this."
@@ -1038,6 +1052,12 @@ class Alerter:
         log(f"[{level}] {title} - {body}")
         if self.quiet or paused:
             return
+        if self.batch is not None:
+            self.batch.append({"level": level, "ref": str(ref or ""), "title": title, "body": body, "kind": kind})
+            return
+        self.notify(level, title, body)
+
+    def notify(self, level, title, body):
         threading.Thread(target=self._send_all, args=(level, title, body), daemon=True).start()
 
     def _send_all(self, level, title, body):
@@ -1085,8 +1105,19 @@ class Alerter:
     def _discord(self, level, title, body):
         """Direct message from your own bot. See README, "Discord DMs"."""
         # Discord asks API clients for a "DiscordBot (url, version)" user agent.
-        hdr = {"Authorization": f"Bot {self.a['discord_bot_token']}", "User-Agent": DISCORD_UA}
-        api = getattr(self, "discord_api", "https://discord.com/api/v10")
+        hdr, api = self._discord_hdr(), self._discord_base()
+        self._discord_dm()
+        self._discord_step = "sending the message"
+        self._post(f"{api}/channels/{self._dm_channel}/messages", self._discord_embed(level, title, body), hdr)
+
+    def _discord_hdr(self):
+        return {"Authorization": f"Bot {self.a['discord_bot_token']}", "User-Agent": DISCORD_UA}
+
+    def _discord_base(self):
+        return getattr(self, "discord_api", "https://discord.com/api/v10")
+
+    def _discord_dm(self):
+        hdr, api = self._discord_hdr(), self._discord_base()
         if not getattr(self, "_dm_channel", None):
             self._discord_step = "opening a DM with you"
             req = urllib.request.Request(f"{api}/users/@me/channels", method="POST",
@@ -1094,8 +1125,48 @@ class Alerter:
                                          headers={"Content-Type": "application/json", **hdr})
             with urllib.request.urlopen(req, timeout=10) as r:
                 self._dm_channel = json.loads(r.read())["id"]
-        self._discord_step = "sending the message"
-        self._post(f"{api}/channels/{self._dm_channel}/messages", self._discord_embed(level, title, body), hdr)
+        return self._dm_channel
+
+    def discord_reply(self, text, ref_id=None):
+        body = {"content": text[:1990], "allowed_mentions": {"parse": []}}
+        if ref_id:
+            body["message_reference"] = {"message_id": ref_id, "fail_if_not_exists": False}
+        self._post(f"{self._discord_base()}/channels/{self._discord_dm()}/messages", body, self._discord_hdr())
+
+    def discord_poll(self, handle, every=8):
+        """Read your DMs to the bot and answer commands (status, mute…). Polling the DM
+        channel needs no gateway connection and no privileged intents."""
+        me, last, fails = str(self.a["discord_user_id"]).strip(), None, 0
+        while True:
+            try:
+                q = f"?limit=20&after={last}" if last else "?limit=1"
+                req = urllib.request.Request(f"{self._discord_base()}/channels/{self._discord_dm()}/messages{q}",
+                                             headers=self._discord_hdr())
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    msgs = json.loads(r.read())
+                if last is None:
+                    last = msgs[0]["id"] if msgs else "0"   # start from now: don't answer old messages
+                else:
+                    for m in sorted(msgs, key=lambda m: int(m["id"])):
+                        last = m["id"]
+                        if str((m.get("author") or {}).get("id")) != me or not (m.get("content") or "").strip():
+                            continue
+                        try:
+                            answer = handle(m["content"].strip())
+                        except ValueError as e:
+                            answer = str(e)
+                        except Exception as e:  # noqa: BLE001
+                            answer = f"That didn't work: {_short_err(e)}"
+                        if answer:
+                            self.discord_reply(answer, m["id"])
+                if fails >= 3:
+                    log("Discord commands work again")
+                fails = 0
+            except Exception as e:  # noqa: BLE001
+                fails += 1
+                if fails == 3:
+                    log(f"can't read Discord DMs for commands: {_short_err(e)}. Retrying.")
+            time.sleep(every if fails < 3 else 60)
 
     def _webhook(self, level, title, body):
         url = self.a["webhook_url"]
@@ -1459,6 +1530,8 @@ class Monitor:
         self.public = []            # server: public URL checks derived from services
         self.discovery = {}         # site -> latest scan: id, range, status, msg, ts, devices
         self._push_lock = threading.Lock()
+        self.latest, self._latest_checked = VERSION, 0
+        self._push_failed_since, self._server_alerted = None, False
         self._disc_pending = None   # probe: scan news to send with the next report
         self._scan_seen = None
         self.nets = local_networks()
@@ -1642,7 +1715,13 @@ class Monitor:
         ref = str(ref or "")
         if ref.startswith("public:"):
             ref = ref[7:]
-        return self.layout["mute"].get(ref, 0) > time.time()
+        now, mute = time.time(), self.layout["mute"]
+        if mute.get("*", 0) > now or mute.get(ref, 0) > now:
+            return True
+        if ref in self.items["services"]:
+            hid = self._service_host(ref)
+            return bool(hid and mute.get(hid, 0) > now)
+        return False
 
     def _save_layout(self):
         now = time.time()
@@ -2036,6 +2115,70 @@ class Monitor:
 
     # ---- ingesting a round (own or from a probe) ----
     def ingest(self, rnd, prefix="", live=True):
+        """Take in one round; the alerts it causes go out together, grouped (see _flush_alerts)."""
+        own = self.alerter.batch is None
+        if own:
+            self.alerter.batch = []
+        try:
+            self._ingest(rnd, prefix, live)
+        finally:
+            if own:
+                batch, self.alerter.batch = self.alerter.batch, None
+                self._flush_alerts(batch)
+
+    def _service_host(self, sid):
+        """The host a service runs on: the one picked for it, or the one with its address."""
+        m = self.items["services"].get(sid) or {}
+        if m.get("host") and m["host"] in self.items["hosts"]:
+            return m["host"]
+        addr, _ = self._target_addr(m) if m.get("check") != "docker" else ("", None)
+        if not addr:
+            return None
+        for hid, h in self.items["hosts"].items():
+            if h.get("addr") == addr and h.get("location") == m.get("location"):
+                return hid
+        return None
+
+    def _flush_alerts(self, batch):
+        """One message per cause: services on a host that just went offline (or is offline)
+        are listed in the host's message instead of alerting on their own, and when more
+        than three things happen in one round they arrive as one message."""
+        if not batch:
+            return
+        by_ref = {a["ref"]: a for a in batch if a["kind"] in ("host_down", "host_up")}
+        out = []
+        for a in batch:
+            if a["kind"] in ("svc_down", "svc_up"):
+                hid = self._service_host(a["ref"])
+                h_alert = by_ref.get(hid) if hid else None
+                want = "host_down" if a["kind"] == "svc_down" else "host_up"
+                name = (self.items["services"].get(a["ref"]) or {}).get("name") or a["ref"]
+                if h_alert and h_alert["kind"] == want:
+                    h_alert.setdefault("with", []).append(name)
+                    continue
+                if a["kind"] == "svc_down" and hid and (self.host.get(hid) or {}).get("alerted"):
+                    continue   # its host is already reported offline
+            out.append(a)
+        for a in out:
+            if a.get("with"):
+                w = a["with"]
+                a["body"] += (f" Unreachable with it: {', '.join(w[:12])}{'…' if len(w) > 12 else ''}." if a["kind"] == "host_down"
+                              else f" Back with it: {', '.join(w[:12])}{'…' if len(w) > 12 else ''}.")
+        if len(out) > 3:
+            bad = [a for a in out if a["level"] != "ok"]
+            level = "critical" if any(a["level"] == "critical" for a in bad) else "warning" if bad else "ok"
+            title = (f"{'🔴' if level == 'critical' else '🟠'} {len(bad)} problems at once" if bad else f"✅ {len(out)} things recovered")
+            if bad and len(bad) < len(out):
+                title += f", {len(out) - len(bad)} recovered"
+            body = "\n".join(f"• {a['title']}" + (f" ({len(a['with'])} services with it)" if a.get("with") else "") for a in out[:15])
+            if len(out) > 15:
+                body += f"\n…and {len(out) - 15} more. See the dashboard."
+            self.alerter.notify(level, title, body)
+            return
+        for a in out:
+            self.alerter.notify(a["level"], a["title"], a["body"])
+
+    def _ingest(self, rnd, prefix="", live=True):
         """Store one round of results. live=False only records history (late backlog)."""
         ts = int(rnd["ts"])
         if live and "ptero" in rnd:
@@ -2132,12 +2275,60 @@ class Monitor:
                 self.tick()
             except Exception as e:  # noqa: BLE001
                 log("check round failed:", repr(e))
+            self._after_round()
             took = time.time() - t0
             if took > iv and time.time() - getattr(self, "_slow_logged", 0) > 3600:
                 self._slow_logged = time.time()
                 log(f"[warning] a check round took {took:.0f} s, longer than the {iv} s interval: "
                     "a host or service that doesn't answer slows every round (it waits for the timeout)")
             time.sleep(max(1.0, iv - took))
+
+    def _after_round(self):
+        g = self.cfg["general"]
+        if g.get("heartbeat_url") and (self.mode != "probe" or self._push_ok):
+            # an outside service (e.g. healthchecks.io) alerts you when these pings stop
+            threading.Thread(target=self._safe_get, args=(g["heartbeat_url"],), daemon=True).start()
+        if g.get("update_check") and time.time() - self._latest_checked > 6 * 3600:
+            self._latest_checked = time.time()
+            threading.Thread(target=self._check_latest, daemon=True).start()
+        if self.mode == "probe":
+            self._watch_server()
+
+    @staticmethod
+    def _safe_get(url):
+        try:
+            http_get(url, timeout=10, verify=True)
+        except Exception as e:  # noqa: BLE001
+            log(f"heartbeat to {urllib.parse.urlsplit(url).hostname} failed: {_short_err(e)}")
+
+    def _check_latest(self):
+        try:
+            code, body = http_get(LATEST_URL, timeout=10, verify=True, limit=200)
+            v = body.decode().strip()
+            if code == 200 and ver_key(v):
+                self.latest = v
+        except Exception:  # noqa: BLE001  offline or GitHub down: try again later
+            pass
+
+    def _watch_server(self):
+        """Probe side: the server can't tell you it's down, so the probe does, with its own
+        [alerts] settings (e.g. the same Discord bot)."""
+        now = time.time()
+        if self._push_ok:
+            if self._server_alerted:
+                self._server_alerted = False
+                self.alerter.send("ok", "server", "✅ The dashboard server answers again",
+                                  f"{self.cfg['probe']['server']} was unreachable for about {human_dur(now - self._push_failed_since)}. "
+                                  "Results from that time have been sent.")
+            self._push_failed_since = None
+            return
+        if self._push_ok is False:
+            self._push_failed_since = self._push_failed_since or now
+            if not self._server_alerted and now - self._push_failed_since >= 300 and self.alerter.channels():
+                self._server_alerted = True
+                self.alerter.send("critical", "server", "🔴 The dashboard server is unreachable",
+                                  f"{self.cfg['probe']['server']} hasn't accepted results for {human_dur(now - self._push_failed_since)}. "
+                                  "Until it's back, nothing else can alert you. The probe keeps the results and sends them later.")
 
     # ---- probe side: send rounds to the server ----
     def meta_payload(self):
@@ -2153,7 +2344,7 @@ class Monitor:
         while self.outbox or self._disc_pending:
             batch = list(self.outbox)[:120]
             disc = self._disc_pending
-            body = json.dumps({"probe": pr["name"], "version": 1, "interval": self.cfg["general"]["interval"],
+            body = json.dumps({"probe": pr["name"], "version": 1, "app_version": VERSION, "interval": self.cfg["general"]["interval"],
                                "managed_rev": self.managed["rev"], "nets": self.nets, "meta": self.meta_payload(),
                                "rounds": batch, **({"discovery": disc} if disc else {})}).encode()
             req = urllib.request.Request(url, data=body, method="POST", headers={
@@ -2221,14 +2412,20 @@ class Monitor:
             iv = _num(payload.get("interval")) or 60
             now = int(time.time())
             good = sorted((r for r in rounds[:5000] if isinstance(r, dict) and _num(r.get("ts"))), key=lambda r: r["ts"])
-            for idx, r in enumerate(good):
-                if r["ts"] > now + 300:
-                    continue
-                fresh = idx == len(good) - 1 and r["ts"] >= now - 3 * iv
-                self.ingest(r, prefix, live=fresh)
+            self.alerter.batch = []
+            try:
+                for idx, r in enumerate(good):
+                    if r["ts"] > now + 300:
+                        continue
+                    fresh = idx == len(good) - 1 and r["ts"] >= now - 3 * iv
+                    self.ingest(r, prefix, live=fresh)
+            finally:
+                batch, self.alerter.batch = self.alerter.batch, None
+                self._flush_alerts(batch)
             first_report = p["last"] is None
             rev = payload.get("managed_rev")
-            p.update(last=now, interval=iv, rev=rev if isinstance(rev, str) else None)
+            p.update(last=now, interval=iv, rev=rev if isinstance(rev, str) else None,
+                     app_version=str(payload.get("app_version") or "")[:20])
             nets = payload.get("nets")
             if isinstance(nets, list):
                 p["nets"] = [str(n)[:20] for n in nets[:8]]
@@ -2301,12 +2498,13 @@ class Monitor:
                        (f"✅ {name}: certificate renewed", f"Valid for {days:.0f} more days."), s["id"])
         if not up and st["fails"] >= thr and not st["alerted"]:
             st["alerted"] = True
-            self.alerter.send("critical", s["id"], f"🔴 {name} is down", f"{err or 'No response'}. Checked {s['target']}.")
+            self.alerter.send("critical", s["id"], f"🔴 {name} is down", f"{err or 'No response'}. Checked {s['target']}.",
+                              kind="svc_down")
         elif up and st["alerted"]:
             st["alerted"] = False
             down_for = now - (st.get("down_at") or now)
             self.alerter.send("ok", s["id"], f"✅ {name} is back up",
-                              f"Down for about {human_dur(down_for)}." + (f" Responding in {ms:.0f} ms." if ms else ""))
+                              f"Down for about {human_dur(down_for)}." + (f" Responding in {ms:.0f} ms." if ms else ""), kind="svc_up")
 
     def _label(self, item):
         """Name for alerts; adds the site when there are several."""
@@ -2346,11 +2544,11 @@ class Monitor:
             st["alerted"] = True
             self.alerter.send("critical", hid, f"🔴 {name} is offline",
                               f"{err or 'No answer'}. " + (f"Last seen {human_dur(now - st['seen'])} ago." if st.get("seen")
-                                                         else "Not seen since the collector started."))
+                                                         else "Not seen since the collector started."), kind="host_down")
         elif online and st["alerted"]:
             st["alerted"] = False
             self.alerter.send("ok", hid, f"✅ {name} is back online",
-                              f"Offline for about {human_dur(now - (st.get('down_at') or now))}.")
+                              f"Offline for about {human_dur(now - (st.get('down_at') or now))}.", kind="host_up")
         if not online:
             return
         for d in data.get("disks", []):
@@ -2512,8 +2710,162 @@ class Monitor:
         return {"title": self.cfg["general"]["title"], "now": now, "interval": self.cfg["general"]["interval"],
                 "last_check": self.last_tick, "services": out_s, "hosts": out_h, "ups": out_u,
                 "locations": locations, "events": ev, "alert_channels": self.alerter.channels(),
-                "can_edit": self.can_edit, "pterodactyl": self.ptero_state(),
+                "can_edit": self.can_edit, "pterodactyl": self.ptero_state(), "versions": self.versions_state(), "mute_all": self._mute_until("*"),
                 "layout": {k: self.layout[k] for k in ("groups", "services", "hosts")}}
+
+    # ---- Discord commands ----
+    DUR_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)?$", re.I)
+
+    def _find_item(self, q):
+        q = q.strip().lower()
+        if q in ("all", "everything", "*"):
+            return "*", "everything"
+        hits = []
+        for kind in ("hosts", "services"):
+            for iid, m in self.items[kind].items():
+                names = {str(m.get("name") or "").lower(), iid.lower(), iid.split(".")[-1].lower()}
+                if q in names:
+                    return iid, m.get("name") or iid
+                if any(q in n for n in names):
+                    hits.append((iid, m.get("name") or iid))
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise ValueError(f"\"{q}\" matches {len(hits)} things: {', '.join(n for _, n in hits[:6])}. Be more exact.")
+        raise ValueError(f"Nothing called \"{q}\". Try `status` to see names.")
+
+    def discord_command(self, text):
+        words = text.split()
+        cmd, rest = words[0].lower().lstrip("/!"), words[1:]
+        url = self.cfg["alerts"].get("dashboard_url") or ""
+        with self.lock:
+            if cmd in ("help", "?", "commands"):
+                return ("**Commands**\n`status`: what's down or needs a look\n`mute <name> [30m|2h|1d]`: pause alerts "
+                        "(default 1 hour; `mute all 2h` pauses everything)\n`unmute <name|all>`\n`mutes`: what's paused\n"
+                        "`updates`: machines running an older version")
+            if cmd in ("status", "s", "st"):
+                return self._status_text() + (f"\n{url}" if url else "")
+            if cmd in ("mutes", "muted", "paused"):
+                now, m = time.time(), {k: v for k, v in self.layout["mute"].items() if v > time.time()}
+                if not m:
+                    return "Nothing is paused."
+                return "**Paused**\n" + "\n".join(
+                    f"• {'everything' if k == '*' else self._item_name(k)}: {human_dur(v - now)} left" for k, v in m.items())
+            if cmd in ("mute", "pause", "snooze"):
+                if not rest:
+                    return "Mute what? For example `mute pve 2h` or `mute all 30m`."
+                dur, secs = rest[-1], 3600
+                mt = self.DUR_RE.match(dur) if len(rest) > 1 or dur.lower() not in ("all", "everything") else None
+                if mt and len(rest) > 1:
+                    n, unit = float(mt.group(1)), (mt.group(2) or "h").lower()[0]
+                    secs = n * {"m": 60, "h": 3600, "d": 86400}[unit]
+                    rest = rest[:-1]
+                secs = min(max(secs, 60), 30 * 86400)
+                iid, name = self._find_item(" ".join(rest))
+                self.layout["mute"][iid] = int(time.time() + secs)
+                self._save_layout()
+                extra = " and the services on it" if iid in self.items["hosts"] else ""
+                return f"🔕 Alerts for {name}{extra} are paused for {human_dur(secs)}."
+            if cmd in ("unmute", "resume", "unpause"):
+                if not rest or " ".join(rest).lower() in ("all", "everything", "*"):
+                    self.layout["mute"] = {}
+                    self._save_layout()
+                    return "🔔 All alerts are on again."
+                iid, name = self._find_item(" ".join(rest))
+                self.layout["mute"].pop(iid, None)
+                self._save_layout()
+                return f"🔔 Alerts for {name} are on again."
+            if cmd in ("updates", "update", "versions"):
+                return self._updates_text()
+        return "I don't know that one. Send `help` for the commands."
+
+    def _item_name(self, iid):
+        for kind in KINDS:
+            if iid in self.items[kind]:
+                return self.items[kind][iid].get("name") or iid
+        return iid
+
+    def _status_text(self):
+        down, off, warn = [], [], []
+        for sid, m in self.items["services"].items():
+            st = self.svc.get(sid) or {}
+            if st.get("up") is False and not self.probe_stale(m.get("source")):
+                down.append(f"🔴 {m['name']}: {st.get('err') or 'no response'} (for {human_dur(time.time() - (st.get('since') or time.time()))})")
+        for hid, m in self.items["hosts"].items():
+            st = self.host.get(hid) or {}
+            if m.get("kind") != "none" and st.get("online") is False and not self.probe_stale(m.get("source")):
+                off.append(f"🔴 {m['name']} is offline")
+            d = st.get("data") or {}
+            if st.get("online"):
+                for dk in d.get("disks") or []:
+                    if isinstance(dk, dict) and not dk.get("alloc") and (_num(dk.get("pct")) or 0) >= (m.get("disk_warn") or 90):
+                        warn.append(f"🟠 {m['name']}: {dk.get('mount')} is {dk['pct']:.0f}% full")
+                for it in d.get("health") or []:
+                    if isinstance(it, dict) and it.get("ok") is False:
+                        warn.append(f"🟠 {m['name']}: {it.get('name')}")
+                u = d.get("updates") if isinstance(d.get("updates"), dict) else {}
+                if u.get("reboot"):
+                    warn.append(f"🟠 {m['name']} needs a reboot")
+                for g, _ in stale_backups(d, time.time()):
+                    warn.append(f"🟠 {m['name']}: no recent backup of {g.get('name') or g.get('id')}")
+        for n, p in self.probes.items():
+            if self.probe_stale(n):
+                off.append(f"🔴 {p['label']} stopped reporting")
+        ns = sum(1 for sid in self.items["services"] if (self.svc.get(sid) or {}).get("up"))
+        nh = sum(1 for hid in self.items["hosts"] if (self.host.get(hid) or {}).get("online"))
+        if not down and not off and not warn:
+            head = f"✅ All good: {ns} service{'s' if ns != 1 else ''} up, {nh} host{'s' if nh != 1 else ''} online."
+        else:
+            head = f"**{len(down)} down, {len(off)} offline, {len(warn)} to look at** ({ns} services, {nh} hosts)"
+        lines = [head] + off + down + warn[:10]
+        if len(warn) > 10:
+            lines.append(f"…and {len(warn) - 10} more")
+        if self.layout["mute"].get("*", 0) > time.time():
+            lines.append(f"🔕 All alerts are paused for {human_dur(self.layout['mute']['*'] - time.time())} more.")
+        return "\n".join(lines)
+
+    def _updates_text(self):
+        rows = self.outdated()
+        v = self.versions()["latest"]
+        if not rows:
+            return f"✅ Everything runs the newest version ({v})."
+        return f"**{len(rows)} to update** (newest is {v})\n" + "\n".join(
+            f"• {r['name']} ({r['version'] or 'older'}): `{r['cmd']}`" for r in rows)
+
+    def outdated(self):
+        """Machines behind the newest version, with the command that updates each."""
+        latest = ver_key(self.versions()["latest"])
+        rows = []
+        if ver_key(VERSION) < latest:
+            rows.append({"name": "This server" + (" (VPS)" if self.probes else ""), "version": VERSION,
+                         "cmd": "cd ~/homelab_status/vps && git pull && sudo docker compose up -d --build" if self.probes else
+                                "cd /opt/homelab_status/dashboard && git pull && docker compose up -d --build"})
+        for n, p in self.probes.items():
+            if ver_key(p.get("app_version")) < latest:
+                rows.append({"name": f"Probe {p['label']}", "version": p.get("app_version") or "",
+                             "cmd": "cd /opt/homelab_status/dashboard && git pull && docker compose up -d --build"})
+        for hid, m in self.items["hosts"].items():
+            st = self.host.get(hid) or {}
+            d = st.get("data") or {}
+            if m.get("kind") != "agent" or not st.get("online"):
+                continue
+            if ver_key(d.get("agent_version")) < latest:
+                prof = d.get("profile") or "vm"
+                sudo = "" if prof == "proxmox" else "sudo "
+                rows.append({"name": m["name"], "version": str(d.get("agent_version") or ""),
+                             "cmd": f"cd /opt/homelab_status && {sudo}git pull && {sudo}sh agent/install.sh {prof}"})
+        return rows
+
+    def versions(self):
+        """What runs where, and the newest version, so the page can say what to update."""
+        probes = {n: {"label": p["label"], "version": p.get("app_version") or ""} for n, p in self.probes.items()}
+        seen = [VERSION, self.latest] + [p["version"] for p in probes.values()]
+        seen += [str((st.get("data") or {}).get("agent_version") or "") for st in self.host.values()]
+        latest = max(seen, key=ver_key)
+        return {"latest": latest, "server": VERSION, "server_has_probes": bool(self.probes), "probes": probes}
+
+    def versions_state(self):
+        return {**self.versions(), "outdated": self.outdated()}
 
     def _annotate_ptero(self, out_h):
         """Wings names each container after its server's UUID: show the server's name instead."""
@@ -3108,6 +3460,10 @@ def main():
     host, _, port = cfg["general"]["listen"].rpartition(":")
     srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), make_handler(mon, cfg))
     threading.Thread(target=mon.run, daemon=True).start()
+    a = cfg["alerts"]
+    if a.get("discord_bot_token") and a.get("discord_user_id") and a.get("discord_commands", True):
+        threading.Thread(target=mon.alerter.discord_poll, args=(mon.discord_command,), daemon=True).start()
+        log("Discord commands: DM the bot `help`")
     log(f"Homelab dashboard on http://{cfg['general']['listen']}  ({counts}; "
         f"{len(cfg['probes'])} probe{'s' if len(cfg['probes']) != 1 else ''}; "
         f"alerts: {', '.join(mon.alerter.channels()) or 'none'})")

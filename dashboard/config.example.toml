@@ -18,6 +18,9 @@ interval = 60                # seconds between check rounds (10 minimum)
 retention_days = 35          # how much history to keep
 # password = "change-me"     # browser login for the dashboard (any username)
 # allow_edit = true          # "Add or edit checks" in the page; on by default when a password is set
+# heartbeat_url = "https://hc-ping.com/your-uuid"   # pinged after every round: an outside service
+#                            (e.g. healthchecks.io) alerts you when the pings stop, i.e. when this machine is down
+# update_check = true        # ask GitHub every 6 hours for the newest version ("How to update" in the page)
 
 # Only for mode = "probe": where to report. name and token must match a
 # [[probes]] block in the server's config.
@@ -44,6 +47,7 @@ drive_temp_warn = 55         # °C that triggers a drive temperature alert (bare
 # Discord direct messages from your own bot (setup steps in the README):
 # discord_bot_token = "MTIz..."
 # discord_user_id = "123456789012345678"   # your user ID (Developer Mode > right-click yourself > Copy User ID)
+# discord_commands = true    # answer DMs to the bot: status, mute, unmute, mutes, updates (server only)
 #
 # Discord or Slack incoming webhook, or any URL that accepts a JSON POST:
 # webhook_url = "https://discord.com/api/webhooks/..."

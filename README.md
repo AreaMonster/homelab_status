@@ -249,6 +249,21 @@ Each place runs its checks every `interval` seconds (60 by default, in config.to
 
 History is kept for `retention_days` (35 by default) and older data is deleted every hour, so the database stops growing after that and SQLite reuses the freed space. With about 15 services, 5 hosts and 12 VMs it levels off around 150 MB at a 60 s interval and 300 MB at 30 s. The VPS stores the same amount for what the probe sends. Container logs are capped at 30 MB. Lower `retention_days` to use less, though the 30-day views then show less.
 
+## Fewer, clearer alerts
+
+Alerts from one round go out together. When a host goes offline, the services on it (the host picked for them, or the one with their address) are listed in the host's message instead of each sending its own, and the same when it comes back. When more than three things happen at once you get one message listing them.
+
+## When the server itself is down
+
+The server can't tell you it's down, so:
+
+- **The home probe watches it.** Give the probe the same Discord settings under `[alerts]` in its config.toml. If the server doesn't accept its results for 5 minutes, the probe DMs you, and again when it's back. (The server already tells you when the probe stops reporting, which usually means the power or internet at home is out.)
+- **Optionally, an outside check.** Set `heartbeat_url` under `[general]` on the server to a ping URL from a free service like healthchecks.io. The server calls it after every round, and that service alerts you when the calls stop.
+
+## Keeping everything up to date
+
+Every agent, probe and the server report their version, and the server checks GitHub every 6 hours for the newest one. When something is behind, "Needs attention" says so; **How to update** lists each machine with the exact command to run (with a Copy button). The bot's `updates` command shows the same list.
+
 ## Proxmox backups
 
 The proxmox agent reads the backups on the node's backup storages (local, NFS, Proxmox Backup Server…) every 30 minutes, plus your backup jobs and how the last runs went. It only reads.
@@ -298,6 +313,18 @@ The dashboard can DM you from your own Discord bot. It takes about five minutes.
 If the test says the bot can't DM you, open that server's **Privacy Settings** and allow direct messages from server members.
 
 Alerts arrive as colored cards: red for down, amber for warnings and green for recovered. If you set `dashboard_url`, each card's title links to the dashboard.
+
+### Commands
+
+DM the bot and it answers (the dashboard server reads your DMs every few seconds; only your own messages count):
+
+- `status`: what's down, offline or needs a look
+- `mute pve 2h`, `mute jellyfin 30m`, `mute all 1d`: pause alerts. A muted host also mutes the services on it. Without a time it's 1 hour.
+- `unmute pve`, `unmute all`
+- `mutes`: what's paused and for how long
+- `updates`: machines running an older version, with the command for each
+
+Set `discord_commands = false` under `[alerts]` to turn this off.
 
 If you'd rather have alerts in a channel than in DMs, a channel webhook is simpler. Open the channel's settings, go to **Integrations > Webhooks**, create one, and put its URL in `webhook_url`.
 

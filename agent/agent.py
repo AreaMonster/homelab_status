@@ -55,6 +55,8 @@ REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiser
 PROFILES = ("vm", "baremetal", "proxmox")
 SKIP_MOUNT_PREFIXES = ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers", "/run", "/proc", "/sys")
 
+VERSION = "2026.12.12"   # bump together with dashboard/collector.py and the VERSION file
+
 
 def _p(path):
     return ROOT + path
@@ -801,7 +803,7 @@ def snapshot(cpu, extras=None):
     up = _read("/proc/uptime").split()
     hostname = (_read("/etc/hostname").strip() if ROOT else "") or socket.gethostname()
     data = {
-        "agent": "homelab-dash/2",
+        "agent": "homelab-dash/2", "agent_version": VERSION,
         "hostname": hostname,
         "time": int(time.time()),
         "uptime_s": int(float(up[0])) if up else None,

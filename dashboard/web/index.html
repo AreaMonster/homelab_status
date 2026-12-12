@@ -26,6 +26,11 @@ a{color:var(--rose)}
 header.band{padding-bottom:8px}
 .top{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;justify-content:space-between}
 .sub{color:var(--mute);margin:8px 0 0;font-size:15px}
+.cmds{display:grid;gap:12px;margin-top:14px}
+.cmd{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2)}
+.cmd small{color:var(--mute)}
+.cmdline{display:flex;gap:10px;align-items:center;margin-top:6px}
+.cmdline code{flex:1;overflow-x:auto;white-space:nowrap;font-size:13px;padding:6px 8px;background:var(--bg);border-radius:6px}
 .fresh{margin:4px 0 0;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
 .fresh i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:6px;vertical-align:0}
 .fresh.late i{background:var(--warn)}
@@ -685,8 +690,9 @@ function openDialog(){dlg.classList.add('wide');
   const h='#'+openDlg.kind+'='+encodeURIComponent(openDlg.id);
   if(location.hash!==h){if(dlg.open||pushedDlg)H.replaceState({dlg:1},'',h);else pushedDlg=H.pushState({dlg:1},'',h);}
   if(!dlg.open)dlg.showModal();}
-window.addEventListener('popstate',()=>{if(!/^#(host|service)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
-function openFromHash(){const m=/^#(host|service)=(.+)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
+window.addEventListener('popstate',()=>{if(!/^#(host|service|updates)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
+function openFromHash(){const m=/^#(host|service|updates)=(.+)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
+  if(m[1]==='updates'){if(openDlg?.kind!=='updates')openUpdates();return;}
   if(openDlg&&openDlg.kind===m[1]&&openDlg.id===id)return;
   if(m[1]==='host'?full.hosts.some(x=>x.id===id):full.services.some(x=>x.id===id))(m[1]==='host'?openHost:openService)(id);}
 const kpi=(v,label,bad)=>`<div class="kpi ${bad?'bad':''}"><b>${esc(v)}</b><span>${esc(label)}</span></div>`;
@@ -726,7 +732,7 @@ document.addEventListener('click',e=>{
 const th=(cols)=>`<thead><tr>${cols.map(([t,n,sortable],i)=>`<th${sortable===false?'':` data-sort="${i}"`}${n?' class="n"':''}>${esc(t)}</th>`).join('')}</tr></thead>`;
 
 async function openService(id,quiet){
-  const s=full.services.find(x=>x.id===id);if(!s)return;openDlg={kind:'service',id};
+  const s=full.services.find(x=>x.id===id);if(!s)return;openDlg={kind:'service',id};dlg.querySelector('.rng').hidden=false;
   const st=s.stale?pill('unk','No data'):s.up===false?pill('down','Down'):s.up===true?pill('up','Up'):pill('unk','Waiting');
   $('#dlgTitle').innerHTML=esc(s.name)+' '+st;
   const CL=s.containers||(s.container?[s.container]:[]),I=s.info||{},L=linkFor(s);
@@ -770,7 +776,7 @@ async function openService(id,quiet){
 }
 
 async function openHost(id,quiet){
-  const h=full.hosts.find(x=>x.id===id);if(!h)return;openDlg={kind:'host',id};
+  const h=full.hosts.find(x=>x.id===id);if(!h)return;openDlg={kind:'host',id};dlg.querySelector('.rng').hidden=false;
   const d=h.data||{},st=h.stale?pill('unk','No data'):h.kind==='none'?'':h.online===true?pill('up','Online'):h.online===false?pill('down','Offline'):pill('unk','Waiting');
   $('#dlgTitle').innerHTML=esc(h.name)+' '+st;
   $('#dlgSub').innerHTML=[PROFILE_TXT(d)||h.kind,d.os,d.kernel?'kernel '+d.kernel:'',d.cpu_model?(d.cores?d.cores+' × ':'')+d.cpu_model:d.cores?d.cores+' cores':'',d.arch,d.uptime_s?'up '+fmtDur(d.uptime_s):'',h.location?'checked from '+h.location:''].filter(Boolean).map(esc).join(' · ')+(safeUrl(h.link)?` · <a href="${esc(safeUrl(h.link))}" target="_blank" rel="noopener">web UI</a>`:'');
@@ -935,12 +941,26 @@ for(const d of document.querySelectorAll('dialog')){
 }
 new MutationObserver(()=>{delete $('#mgDlg').dataset.dirty;}).observe($('#mgBody'),{childList:true});
 dlg.addEventListener('close',()=>{openDlg=null;
-  if(/^#(host|service)=/.test(location.hash)){if(pushedDlg){pushedDlg=false;H.back();}else H.replaceState(null,'',location.pathname+location.search);}$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
+  if(/^#(host|service|updates)=/.test(location.hash)){if(pushedDlg){pushedDlg=false;H.back();}else H.replaceState(null,'',location.pathname+location.search);}$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-hist]');if(b){e.preventDefault();openService(b.dataset.hist);return;}
   const hb=e.target.closest('[data-host]');if(hb&&hb.dataset.host){e.preventDefault();openHost(hb.dataset.host);}
 });
-const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg)openService(openDlg.id);};
+const reopen=()=>{if(openDlg?.kind==='host')openHost(openDlg.id);else if(openDlg?.kind==='updates')openUpdates();else if(openDlg)openService(openDlg.id);};
+// which machines run an older version, and the command that updates each
+function openUpdates(){openDlg={kind:'updates',id:'all'};const V=full.versions||{},rows=V.outdated||[];
+  $('#dlgTitle').textContent=rows.length?`${rows.length} to update`:'Everything is up to date';
+  $('#dlgSub').textContent=`Newest version: ${V.latest||'?'} · this server runs ${V.server||'?'}`;
+  dlg.querySelector('.rng').hidden=true;
+  $('#dlgBody').innerHTML=rows.length?`<p class="note" style="margin-top:14px">Run each command on that machine. The order doesn't matter, but updating the server first means the page shows the new parts right away.</p>
+    <div class="cmds">${rows.map(r=>`<div class="cmd"><div><b>${esc(r.name)}</b> <small>${esc(r.version||'older version')}</small></div>
+      <div class="cmdline"><code>${esc(r.cmd)}</code><button class="sm ghost" data-copy="${esc(r.cmd)}">Copy</button></div></div>`).join('')}</div>`
+    :'<p class="note" style="margin-top:14px">Every agent, probe and this server run the newest version.</p>';
+  openDialog();}
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;
+  try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied';}catch(_){const c=b.previousElementSibling,r=document.createRange();r.selectNodeContents(c);getSelection().removeAllRanges();getSelection().addRange(r);b.textContent='Selected';}
+  setTimeout(()=>b.textContent='Copy',1500);});
+document.addEventListener('click',e=>{if(e.target.closest('[data-updates]')){e.preventDefault();openUpdates();}});
 
 // ---------- needs attention: everything that's wrong, in one list at the top ----------
 function renderAttn(){
@@ -960,9 +980,11 @@ function renderAttn(){
      const sg=d.backups?staleGuests(d):[];if(sg.length)rows.push({c:'w',x:h,sub:`No backup in over ${BACKUP_STALE/86400} days: ${sg.map(([g])=>g.name||g.id).slice(0,4).join(', ')}${sg.length>4?` and ${sg.length-4} more`:''}`});}
     if(d.updates?.reboot)rows.push({c:'w',x:h,sub:`Needs a reboot: ${d.updates.reboot_why||'updates installed'}`});
     if(d.updates?.security)rows.push({c:'w',x:h,sub:`${d.updates.security} security update${d.updates.security>1?'s':''} waiting${d.updates.packages>d.updates.security?`, ${d.updates.packages} updates in all`:''}`});}
+  {const od=full.versions?.outdated||[];if(od.length&&!demo||demo&&od.length)rows.push({c:'w',name:`${od.length} machine${od.length>1?'s':''} on an older version`,sub:`Newest is ${full.versions.latest}: ${od.map(r=>r.name).slice(0,4).join(', ')}${od.length>4?'…':''}`,upd:true});}
+  if(full.mute_all)rows.unshift({c:'w',name:'All alerts are paused',sub:`Until ${fmtTime(full.mute_all,full.mute_all-nowS()>20*3600)}. Send the bot "unmute all" to turn them on again.`});
   $('#attnSec').hidden=!rows.length;
   $('#attnNote').textContent=rows.length?`${rows.length} thing${rows.length>1?'s':''} to look at.`:'';
-  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:''}</li>`).join('');
+  $('#attn').innerHTML=rows.map(r=>`<li class="${r.c==='w'?'w':''}">${r.c==='w'?ICON.warn:ICON.down}<div style="min-width:0">${r.x?locTag(r.x):''}${esc(r.x?r.x.name:r.name)}${r.x?.muted_until?' <small style="display:inline">· alerts paused</small>':''}<small>${esc(r.sub)}</small></div>${r.x?`<button class="sm ghost" data-goto="${esc(r.x.id)}">Show</button>`:r.upd?'<button class="sm ghost" data-updates>How to update</button>':''}</li>`).join('');
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-goto]');if(!b)return;
   const el=document.querySelector(`[data-id="${CSS.escape(b.dataset.goto)}"]`);if(!el)return;
@@ -1354,7 +1376,7 @@ let ticks=0;
 async function refresh(){fetchedAt=Date.now();try{await loadState();render();showFresh();
   // keep an open detail page current, about once a minute, without jumping
   if(openDlg&&++ticks%4===0&&!document.querySelector('#dlgBody tr.exp')&&!document.querySelector('#dlgBody :focus')){
-    const top=dlg.scrollTop;histCache={};await (openDlg.kind==='host'?openHost(openDlg.id,true):openService(openDlg.id,true));dlg.scrollTop=top;}
+    const top=dlg.scrollTop;histCache={};await (openDlg.kind==='host'?openHost(openDlg.id,true):openDlg.kind==='updates'?openUpdates():openService(openDlg.id,true));dlg.scrollTop=top;}
 }catch(_){}}
 setInterval(refresh,15000);
 
@@ -1475,7 +1497,7 @@ const DEMO=(()=>{
         containers:z.map(c=>({name:c.name,state:c.state,status:c.status,health:c.health,cpu_pct:c.cpu_pct,mem:c.mem,restarts:c.restarts,image:c.image,host:'ha',host_name:ha.name})),picked:['compose:home']});
       const jf=sv.find(x=>x.id==='jellyfin');jf.public={id:'public:jellyfin',url:'https://jellyfin.example.net',up:true,ms:61,err:'',info:{cert_days:62},uptime:jf.uptime};
       const u=cached('ups24h',()=>upsHist('24h'));
-      return DEMO_STATE={title:'Homelab',now,interval:60,last_check:now-20,services:sv,hosts:hs,
+      return DEMO_STATE={title:'Homelab',now,interval:60,last_check:now-20,versions:{latest:'2026.12.12',server:'2026.12.12',outdated:[{name:'Raspberry Pi (Pi-hole)',version:'2026.12.11',cmd:'cd /opt/homelab_status && sudo git pull && sudo sh agent/install.sh baremetal'}]},services:sv,hosts:hs,
         locations:[{name:'VPS',kind:'server',last:now-20,ok:true},{name:'Home',kind:'probe',last:now-34,ok:true,interval:60}],
         ups:[{id:'ups',name:'UPS 1500 VA',location:'Home',stale:false,online:true,err:'',data:{status:'OL',onbatt:false,lowbatt:false,load:u.load[u.load.length-1],watts:u.watts[u.watts.length-1],charge:100,runtime_s:2280,model:'Line-interactive 1500 VA'}}],
         events:[
