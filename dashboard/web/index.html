@@ -595,7 +595,7 @@ function render(){
     {v:`${hosts.length-off.length}/${hosts.length}`,l:'hosts online',c:off.length?'bad':'',x:ratio(hosts.length-off.length,hosts.length)},
     {v:upAll==null?'–':fmtUp(upAll),l:`average uptime, last ${rangeName()}`,c:upAll!=null&&upAll<99?'warn':''},
     ...(sol.length?[{v:fmtW(pvNow),l:`solar now, ${fmtKwh(pvDay)} today`}]:[]),
-    {v:watts?Math.round(watts)+' W':'–',l:S.ups.length?'lab power at the UPS':'lab power draw'},
+    ...(watts?[{v:Math.round(watts)+' W',l:S.ups.length?'lab power at the UPS':'lab power draw'}]:[]),
     ...inet.map(n=>({v:n.status==='down'?'Offline':n.status==='unknown'?'–':fmtMs(n.ms),l:`internet ping${inet.length>1?' at '+n.site:''}${n.speed?.down!=null?`, ↓ ${fmtMbit(n.speed.down)}`:''}`,c:n.status==='down'?'bad':n.status==='warn'?'warn':''})),
     ...(netOn.length?[{v:`↓${fmtRate(rx).replace(/\.\d /,' ')}`,l:`lab traffic now, ↑${fmtRate(tx).replace(/\.\d /,' ')} out`}]:[]),
     {v:worstDisk>=0?Math.round(worstDisk)+'%':'–',l:'fullest disk',c:worstDisk>=95?'bad':worstDisk>=85?'warn':''},
@@ -907,6 +907,7 @@ async function detail(type,id){
 }
 const dlg=$('#svcDlg');
 let pushedDlg=false;
+const DLG_HASH=/^#(host|service|updates|internet|solar)=/;   // every details page's address
 // window.history (the page has its own history() for chart data); a sandboxed preview may refuse it
 const H={pushState:(...a)=>{try{window.history.pushState(...a);return true;}catch(_){return false;}},replaceState:(...a)=>{try{window.history.replaceState(...a);}catch(_){}},back:()=>{try{window.history.back();}catch(_){}}};
 function openDialog(){dlg.classList.add('wide');
@@ -914,7 +915,7 @@ function openDialog(){dlg.classList.add('wide');
   const h='#'+openDlg.kind+'='+encodeURIComponent(openDlg.id);
   if(location.hash!==h){if(dlg.open||pushedDlg)H.replaceState({dlg:1},'',h);else pushedDlg=H.pushState({dlg:1},'',h);}
   if(!dlg.open)dlg.showModal();}
-window.addEventListener('popstate',()=>{if(!/^#(host|service|updates|internet|solar)=/.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
+window.addEventListener('popstate',()=>{if(!DLG_HASH.test(location.hash)){pushedDlg=false;if(dlg.open)dlg.close();}else openFromHash();});
 function openFromHash(){const m=/^#(host|service|updates|internet|solar)=(.*)$/.exec(location.hash);if(!m||!full)return;const id=decodeURIComponent(m[2]);
   if(m[1]==='updates'){if(openDlg?.kind!=='updates')openUpdates();return;}
   if(m[1]==='internet'){if(!(openDlg?.kind==='internet'&&openDlg.id===id))openNet(id);return;}
@@ -1168,7 +1169,7 @@ for(const d of document.querySelectorAll('dialog')){
 }
 new MutationObserver(()=>{delete $('#mgDlg').dataset.dirty;}).observe($('#mgBody'),{childList:true});
 dlg.addEventListener('close',()=>{openDlg=null;
-  if(/^#(host|service|updates)=/.test(location.hash)){if(pushedDlg){pushedDlg=false;H.back();}else H.replaceState(null,'',location.pathname+location.search);}$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
+  if(DLG_HASH.test(location.hash)){if(pushedDlg){pushedDlg=false;H.back();}else H.replaceState(null,'',location.pathname+location.search);}$('#stripTip').classList.remove('on');document.body.append($('#stripTip'));});
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-hist]');if(b){e.preventDefault();openService(b.dataset.hist);return;}
   const hb=e.target.closest('[data-host]');if(hb&&hb.dataset.host){e.preventDefault();openHost(hb.dataset.host);}
