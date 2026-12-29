@@ -32,6 +32,7 @@ import smtplib
 import socket
 import sqlite3
 import ssl
+import statistics
 import subprocess
 import sys
 import threading
@@ -47,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.13.1"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.29.1"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -197,12 +198,18 @@ def load_config(path):
     return cfg
 
 
+POWER_KEYS = ("power_base", "power_idle", "power_max")
+
+
 def norm_host(h, a):
     h.setdefault("disk_warn", a["disk_warn"])
     h.setdefault("temp_warn", a["temp_warn"])
     h.setdefault("drive_temp_warn", a.get("drive_temp_warn", 55))
     h.setdefault("guest_alerts", True)
     h.setdefault("alert", True)
+    for k in POWER_KEYS:
+        if h.get(k) is not None and (_num(h[k]) is None or not 0 <= _num(h[k]) <= 3000):
+            raise ValueError(f"host {h.get('name')}: {k} should be watts between 0 and 3000")
     h["has_power"] = bool(h.get("power"))
     h["kind"] = ("local" if h.get("local") else "agent" if h.get("agent") else
                  "exporter" if h.get("exporter") else "ping" if h.get("ping") else "none")
@@ -370,6 +377,16 @@ def clean_item(kind, raw, sites, site_hosts):
             if dw is None or not 50 <= dw <= 100:
                 raise ValueError("The disk warning level should be between 50 and 100 %.")
             out["disk_warn"] = int(dw)
+        for k, what in zip(POWER_KEYS, ("base load", "idle power", "full-load power")):
+            if raw.get(k) not in (None, ""):
+                w = _num(raw[k])
+                if w is None or not 0 <= w <= 3000:
+                    raise ValueError(f"The {what} should be watts between 0 and 3000.")
+                out[k] = round(w, 1)
+        if out.get("power_max") is not None and out.get("power_idle") is None:
+            raise ValueError("Set the idle power too, not only the full-load power.")
+        if out.get("power_max") is not None and out["power_max"] <= out["power_idle"]:
+            raise ValueError("The full-load power should be higher than the idle power.")
         return out
     check = raw.get("check")
     if check == "http":
@@ -1078,15 +1095,255 @@ def parse_prom(text):
     return out
 
 
+# --------------------------------------------------------------------------
+# Power per host
+# --------------------------------------------------------------------------
+
+LOSS = 1.1          # power supply and voltage converter losses, until calibrated
+BASE_W = 25.0       # board, fans, SSDs, network, until calibrated or set by hand
+HDD_W = 5.0
+
+
+def host_power(h, data, plug_w=None, cal=None):
+    """(watts, how) for one host, from the best source it has.
+
+    how = {"kind": "measured" | "calibrated" | "estimated", "source": ..., parts...}"""
+    data = data or {}
+    pw = data.get("power") if isinstance(data.get("power"), dict) else {}
+    cpu, ram = _num(pw.get("cpu")), _num(pw.get("ram"))
+    gpus = [g for g in pw.get("gpu") or [] if isinstance(g, dict) and _num(g.get("w")) is not None]
+    gpu = sum(_num(g["w"]) for g in gpus) if gpus else None
+    parts = {k: round(v, 1) for k, v in (("cpu", cpu), ("ram", ram), ("gpu", gpu)) if v is not None}
+
+    def done(w, kind, source, **kw):
+        rest = w - sum(parts.values())
+        return round(w, 1), {"kind": kind, "source": source, **parts,
+                             **({"rest": round(rest, 1)} if parts and rest > 0 else {}), **kw}
+
+    if plug_w is not None:
+        return done(plug_w, "measured", "plug")
+    if _num(pw.get("ipmi")):
+        return done(_num(pw["ipmi"]), "measured", "ipmi")
+    if data.get("profile") == "vm":
+        return None, None      # its host's reading already includes it
+    own, cal = sum(parts.values()), cal or {}
+    base, idle, top = _num(h.get("power_base")), _num(h.get("power_idle")), _num(h.get("power_max"))
+    if cpu is not None:
+        k = _num(cal.get("k")) or LOSS
+        if base is None and _num(cal.get("base")) is not None:
+            return done(k * own + cal["base"], "calibrated", "sensors", base=round(cal["base"], 1),
+                        err=_num(cal.get("err")), cal_ts=cal.get("ts"))
+        guess = base is None
+        if guess:
+            base = BASE_W + HDD_W * (_num(pw.get("hdds")) or 0)
+        return done(k * own + base, "estimated", "sensors", base=round(base, 1), guess=guess)
+    if idle is not None:
+        load = _num(data.get("cpu_pct"))
+        if top is not None and top > idle and load is not None:
+            return done(idle + (top - idle) * min(100.0, max(0.0, load)) / 100 + (gpu or 0), "estimated", "load")
+        return done(idle + (gpu or 0), "estimated", "fixed")
+    return None, None
+
+
+class PowerCalibration:
+    """The house meter's side of agent/calibrate.py.
+
+    The script on the machine finds the loss factor with a load test, then asks
+    ("armed") for someone to watch the meter while the machine turns itself off.
+    This watches, and works out the base load from how far the house total drops,
+    and again from how far it climbs when the machine is back."""
+
+    PING_GAP = 2
+
+    def __init__(self, data_dir, solar_url, speed=1.0):
+        self.file = os.path.join(data_dir, "power_cal.json")
+        self.url, self.speed = solar_url, speed
+        self.lock = threading.Lock()
+        self.active = None      # the run being watched
+        self.done = {}
+        try:
+            with open(self.file) as f:
+                d = json.load(f)
+            self.done = {k: v for k, v in d.items() if isinstance(v, dict)}
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def header(self, hid):
+        """Told to the agent with every request, for calibrate.py to read."""
+        if not self.url:
+            return {}
+        a = self.active
+        state = f"sampling:{a['run']}" if a and a["hid"] == hid and a["samples"] else "busy" if a else "idle"
+        return {"X-Homelab-Meter": f"{state} {self.url}"}
+
+    def get(self, hid):
+        return self.done.get(hid)
+
+    def _store(self, hid, **kw):
+        with self.lock:
+            old = self.done.get(hid) or {}
+            # a failed or load-only run keeps an earlier base load
+            self.done[hid] = {**{k: old[k] for k in ("k", "k_err", "base", "err") if old.get(k) is not None},
+                              "ts": int(time.time()), **kw}
+            try:
+                with open(self.file + ".tmp", "w") as f:
+                    json.dump(self.done, f, indent=1)
+                os.replace(self.file + ".tmp", self.file)
+            except OSError as e:
+                log("could not save the power calibration:", e)
+
+    def seen(self, h, data):
+        """Called with every answer of an agent."""
+        pw = (data or {}).get("power")
+        cal = pw.get("cal") if isinstance(pw, dict) else None
+        if not isinstance(cal, dict) or not cal.get("run"):
+            return
+        hid, run, phase, now = h["id"], str(cal["run"])[:40], cal.get("phase"), time.time()
+        a = self.active
+        if a and a["hid"] == hid and a["run"] == run:
+            own = sum(x for x in (_num(pw.get("cpu")), _num(pw.get("ram")),
+                                  sum(_num(g.get("w")) or 0 for g in pw.get("gpu") or [] if isinstance(g, dict))) if x)
+            a["own"].append((now, own))
+            if phase == "off" and not a["off_seen"]:
+                a.update(off_seen=now, idle_own=_num(cal.get("own")))
+            if phase == "failed":
+                a["stop"] = True
+        if (self.done.get(hid) or {}).get("run") == run:
+            return
+        good = {k: _num(cal.get(k)) for k in ("k", "k_err")}
+        good = good if good["k"] and 0.8 <= good["k"] <= 2 else {}
+        if phase == "failed":
+            self._store(hid, run=run, failed=str(cal.get("error") or "unknown reason")[:200])
+        elif phase == "done" and good:
+            self._store(hid, run=run, **good)
+        elif phase == "armed" and good and not a and self.url and h.get("addr"):
+            self.active = {"hid": hid, "run": run, "addr": h["addr"], "samples": [], "own": [],
+                           "off_seen": None, "idle_own": None, "stop": False, **good}
+            threading.Thread(target=self._watch, args=(self.active,), daemon=True).start()
+        elif phase == "back" and not a:
+            self._store(hid, run=run, failed="the dashboard restarted while it was watching the meter", **good)
+
+    def _watch(self, a):
+        log(f"power calibration: watching the house meter for {a['hid']}")
+        try:
+            self._sample(a)
+            if not a["stop"]:
+                base, err = self.solve(a["samples"], a["own"], a, self.speed)
+                self._store(a["hid"], run=a["run"], k=a["k"], k_err=a["k_err"], base=round(base, 1), err=round(err, 1))
+                log(f"power calibration: {a['hid']} base load {base:.1f} W (+/- {err:.1f})")
+        except ValueError as e:
+            log(f"power calibration of {a['hid']} failed: {e}")
+            self._store(a["hid"], run=a["run"], k=a["k"], k_err=a["k_err"], failed=str(e))
+        except Exception as e:  # noqa: BLE001
+            log("power calibration failed:", repr(e))
+            self._store(a["hid"], run=a["run"], k=a["k"], k_err=a["k_err"], failed="an error on the dashboard's side")
+        finally:
+            self.active = None
+
+    def _sample(self, a):
+        """Fill samples until the machine has been back for a while. Sets a["down"] and a["up"]."""
+        sp, t0, misses, hits = self.speed, time.time(), [], []
+        a["down"] = a["up"] = None
+        while not a["stop"]:
+            now = time.time()
+            if now - t0 > 2700 / sp or (not a["off_seen"] and now - t0 > 900 / sp):
+                break
+            if a["down"] and not a["up"] and now - a["down"] > 1500 / sp:
+                break       # still off; the normal offline alert takes over
+            if a["up"] and now - a["up"] > 345 / sp:
+                break
+            try:
+                r = read_fronius(self.url, 4)
+                if r["pv"] > 20:
+                    raise ValueError("the solar panels started producing")
+                if r["grid"] is not None:
+                    a["samples"].append((time.time(), r["grid"] + r["pv"]))
+            except (OSError, KeyError):
+                pass
+            if a["off_seen"]:
+                ok = ping(a["addr"], 1)[0]
+                now = time.time()
+                if ok:
+                    hits, misses = hits + [now], []
+                else:
+                    misses, hits = misses + [now], []
+                if not a["down"] and len(misses) >= 3:
+                    a["down"] = misses[0]
+                if a["down"] and not a["up"] and len(hits) >= 2:
+                    a["up"] = hits[0]
+            time.sleep(self.PING_GAP / sp)
+        if not a["stop"] and not a["down"]:
+            raise ValueError("the machine never turned off")
+
+    @staticmethod
+    def solve(samples, own, a, sp=1.0):
+        """Base load in watts and how far off it may be, from the drop and the climb."""
+        med = statistics.median
+
+        def window(t0, t1, near_end):
+            """(level, unsteadiness) of the house. If something switched inside the window,
+            only the part next to the machine's own change counts."""
+            w = [v for t, v in samples if t0 <= t <= t1]
+            for _ in range(3):
+                if len(w) < 12:
+                    break
+                step, at = max((abs(med(w[:i]) - med(w[i:])), i) for i in range(6, len(w) - 5))
+                if step <= 12:
+                    break
+                w = w[at + 1:] if near_end else w[:at - 1]
+            if len(w) < 6:
+                return None
+            half = len(w) // 2
+            return med(w), abs(med(w[:half]) - med(w[half:])) / 2
+
+        k, off, down, up = a["k"], a["off_seen"], a["down"], a["up"]
+        found = []
+        before, after = window(off - 80 / sp, off + 6 / sp, True), window(down + 15 / sp, down + 105 / sp, False)
+        if before and after and a["idle_own"] is not None:
+            found.append((before[0] - after[0] - k * a["idle_own"], max(before[1], after[1])))
+        if up:
+            # the clock was set about 8 s after "off" was seen and starts the machine 420 s later
+            wake = min(off + 420 / sp, up - 5 / sp)
+            dark = window(max(down + 15 / sp, wake - 90 / sp), wake, True)
+            back = window(up + 120 / sp, up + 345 / sp, False)
+            mine = [w for t, w in own if up + 150 / sp <= t <= up + 360 / sp]
+            if dark and back and mine:
+                found.append((back[0] - dark[0] - k * statistics.mean(mine), max(dark[1], back[1])))
+        if not found:
+            raise ValueError("the house meter gave too few readings")
+        busy = "something in the house switched on or off at the same moment. Try again on a quieter evening"
+        found = [f for f in found if f[1] <= 12]
+        if not found:
+            raise ValueError(busy)
+        lone = len(found) == 1
+        if len(found) == 2 and abs(found[0][0] - found[1][0]) > 24:
+            # something else switched while the machine was between on and off. Usually only
+            # one of the two answers is possible for a single computer without its processor.
+            likely = [f for f in found if 8 <= f[0] <= 100]
+            if len(likely) == 1:
+                found, lone = likely, True
+        weight = [1 / max(e, 2.0) ** 2 for _, e in found]
+        base = sum(b * w for (b, _), w in zip(found, weight)) / sum(weight)
+        err = max([8.0 if lone else 1.5] + [abs(b - base) for b, _ in found] + [min(e for _, e in found)])
+        if err > 12 or -300 < base < 2:
+            raise ValueError(busy)
+        if not 2 <= base <= 300:
+            raise ValueError(f"the result makes no sense ({base:.0f} W). Is this machine behind the solar system's meter?")
+        return base, err
+
+
 class HostReader:
-    def __init__(self):
+    def __init__(self, cal=None):
         self.prev_cpu = {}
         self.local_cpu = None
+        self.cal = cal
 
     def read(self, h):
         kind = h["kind"]
         if kind == "agent":
             hdr = {"Authorization": f"Bearer {h['token']}"} if h.get("token") else {}
+            if self.cal:
+                hdr.update(self.cal.header(h["id"]))
             url = h["agent"].rstrip("/")
             if not url.endswith(".json"):
                 url += "/metrics.json"
@@ -1924,7 +2181,9 @@ class Monitor:
         self.mode = cfg["general"]["mode"]
         self.thr = int(cfg["alerts"]["fail_threshold"])
         self.alerter = Alerter(cfg, store)
-        self.hosts = HostReader()
+        self.power_cal = PowerCalibration(cfg["general"]["data_dir"], (cfg.get("solar") or {}).get("url"),
+                                          float(os.environ.get("CAL_SPEED", "1")))
+        self.hosts = HostReader(self.power_cal)
         self.pool = ThreadPoolExecutor(max_workers=16)
         self.lock = threading.RLock()
         self.svc, self.host, self.ups = {}, {}, {}   # gid -> live state
@@ -2634,6 +2893,15 @@ class Monitor:
                 watts = round(read_plug(h["power"]), 1)
             except Exception as e:  # noqa: BLE001
                 log(f"power reading for {h['name']} failed: {_short_err(e)}")
+        if isinstance(data, dict):
+            self.power_cal.seen(h, data)
+            cal = self.power_cal.get(h["id"])
+            watts, how = host_power(h, data, watts, cal)
+            pw = data.get("power") if isinstance(data.get("power"), dict) else {}
+            if how or pw:
+                data["power"] = {**({"psus": pw["psus"]} if pw.get("psus") else {}), **({"gpu_list": pw["gpu"]} if pw.get("gpu") else {}), **(how or {}),
+                                 **({"phase": pw["cal"].get("phase")} if isinstance(pw.get("cal"), dict) else {}),
+                                 **({"run": cal} if cal else {})}
         return data, err, watts, ping_ms
 
     # ---- ingesting a round (own or from a probe) ----
@@ -3048,7 +3316,7 @@ class Monitor:
                         f"The certificate for {host} " + ("is no longer valid." if days < 0 else
                                                           f"runs out on {time.strftime('%d %b %Y', time.localtime(time.time() + days * 86400))}.")),
                        (f"✅ {name}: certificate renewed", f"Valid for {days:.0f} more days."), s["id"])
-        if not up and st["fails"] >= thr and not st["alerted"]:
+        if not up and st["fails"] >= thr and not st["alerted"] and not self._svc_calibrating(s, now):
             st["alerted"] = True
             self.alerter.send("critical", s["id"], f"🔴 {name} is down", f"{err or 'No response'}. Checked {s['target']}.",
                               kind="svc_down")
@@ -3057,6 +3325,47 @@ class Monitor:
             down_for = now - (st.get("down_at") or now)
             self.alerter.send("ok", s["id"], f"✅ {name} is back up",
                               f"Down for about {human_dur(down_for)}." + (f" Responding in {ms:.0f} ms." if ms else ""), kind="svc_up")
+
+    def _calibrating(self, hid, now):
+        """True while a host is off on purpose for its power calibration. Only for 15 minutes:
+        a machine that doesn't come back by itself still raises the alarm."""
+        st = self.host.get(hid) or {}
+        pw = (st.get("data") or {}).get("power")
+        return isinstance(pw, dict) and pw.get("phase") == "off" and now - (st.get("seen") or 0) < 900
+
+    def _svc_calibrating(self, s, now):
+        sid = s["id"]
+        if sid.startswith("public:"):
+            sid = sid[7:]
+        hid = self._service_host(sid)
+        # some minutes more once it's back, so its services have time to start
+        return bool(hid) and (self._calibrating(hid, now) or now < (self.host.get(hid) or {}).get("cal_until", 0))
+
+    def _power_result(self, h, name, data, now):
+        """Tell the owner once how a calibration went."""
+        pw = data.get("power") if isinstance(data.get("power"), dict) else {}
+        run = pw.get("run") if isinstance(pw.get("run"), dict) else {}
+        if pw.get("phase") in ("off", "back"):
+            self.host[h["id"]]["cal_until"] = now + 300
+        if not run.get("run") or now - (_num(run.get("ts")) or 0) > 86400:
+            return
+        key = ("powercal", h["id"], str(run["run"]))
+        if self.flags.get(key):
+            return
+        for k in [k for k in self.flags if k[:2] == key[:2]]:
+            del self.flags[k]
+        self.flags[key] = True
+        if run.get("failed"):
+            self.alerter.send("warning", h["id"], f"🟠 {name}: the power calibration didn't work",
+                              f"{str(run['failed'])[:200]}. The dashboard keeps using what it had before.")
+        elif _num(run.get("base")) is not None:
+            self.alerter.send("ok", h["id"], f"✅ {name}: power calibration finished",
+                              f"Board, drives, fans and power supply draw {run['base']:.0f} W on top of the processor"
+                              f"{' (give or take %.0f W)' % run['err'] if _num(run.get('err')) else ''}. "
+                              f"Right now the whole machine draws about {_num(self.host[h['id']].get('watts')) or 0:.0f} W.")
+        else:
+            self.alerter.send("ok", h["id"], f"✅ {name}: the load test finished",
+                              "The base load is still a guess, because the machine wasn't turned off.")
 
     def _label(self, item):
         """Name for alerts; adds the site when there are several."""
@@ -3394,7 +3703,7 @@ class Monitor:
         if h["kind"] == "none" or h.get("alert") is False:
             return
         name, hid = self._label(h), h["id"]
-        if not online and st["fails"] >= thr and not st["alerted"]:
+        if not online and st["fails"] >= thr and not st["alerted"] and not self._calibrating(hid, now):
             st["alerted"] = True
             self.alerter.send("critical", hid, f"🔴 {name} is offline",
                               f"{err or 'No answer'}. " + (f"Last seen {human_dur(now - st['seen'])} ago." if st.get("seen")
@@ -3425,11 +3734,14 @@ class Monitor:
             self._flag(key, hot, ("warning", f"🟠 {name}: drive {dr.get('dev')} is hot", f"{t:.0f} °C, above your {lim} °C limit."),
                        (f"✅ {name}: drive {dr.get('dev')} has cooled down", f"Now {t:.0f} °C."), hid)
         self._smart_state(h, name, data, now)
+        self._power_result(h, name, data, now)
         for item in data.get("health", []) or []:
             if not isinstance(item, dict) or not item.get("name"):
                 continue
             self._flag(("health", hid, str(item["name"])), not item.get("ok"),
                        ("critical", f"🔴 {name}: {item['name']} {str(item.get('detail') or 'has a problem').lower()}",
+                        "The server now runs without a spare power supply. Check its cable and outlet first."
+                        if item.get("kind") == "psu" else
                         "Check it soon. A failing drive or degraded pool can lose data."),
                        (f"✅ {name}: {item['name']} is healthy again", str(item.get("detail") or "")), hid)
         self._backup_state(h, data)
@@ -3748,6 +4060,9 @@ class Monitor:
                 f.append(("Memory", self._bar(d["mem_pct"]) + f"\n{self._bytes(d.get('mem_used'))} of {self._bytes(d.get('mem_total'))}", True))
             if _num(d.get("temp_c")) is not None:
                 f.append(("Temperature", f"{d['temp_c']:.0f} °C", True))
+            if _num(st.get("watts")) is not None:
+                how = (d.get("power") or {}).get("kind") if isinstance(d.get("power"), dict) else ""
+                f.append(("Power", f"{st['watts']:.0f} W" + ("" if how in ("", "measured", None) else f"\n{how}"), True))
             net = d.get("net") or {}
             if net.get("rx") is not None:
                 f.append(("Network", f"↓ {self._rate(net['rx'])}\n↑ {self._rate(net.get('tx'))}", True))
@@ -4093,6 +4408,11 @@ class Monitor:
             if ver_key(d.get("agent_version")) < latest_agent:
                 prof = d.get("profile") or "vm"
                 sudo = "" if prof == "proxmox" else "sudo "
+                nas = str(d.get("install") or "")
+                if re.fullmatch(r"/mnt/[\w./ -]+", nas):
+                    rows.append({"name": m["name"], "version": str(d.get("agent_version") or ""),
+                                 "cmd": f"cd '{nas}' && sudo git pull && sudo sh agent/install.sh truenas"})
+                    continue
                 rows.append({"name": m["name"], "version": str(d.get("agent_version") or ""),
                              "cmd": f"cd /opt/homelab_status && {sudo}git pull && {sudo}sh agent/install.sh {prof}"})
         return rows

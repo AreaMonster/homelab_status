@@ -6,7 +6,7 @@ A small self-hosted status page for your homelab. Once a minute it checks every 
 - **Hosts:** CPU, memory, disk and CPU temperature per machine, with history charts. Switches, APs and firewalls can be ping-only.
 - **Three agent versions:** one for VMs and containers, one for bare-metal machines (adds drive health through SMART, drive temperatures, and ZFS and RAID health), and one for Proxmox hosts (adds every VM and container on the node, Proxmox storage and cluster quorum).
 - **On a VPS, with a probe at home:** the page can run on a VPS while a probe in your home network does the LAN checks and reports to it. The probe only connects out, so you don't need to open any ports at home.
-- **Power:** watts from Shelly, Tasmota or Home Assistant smart plugs, and load, battery and runtime from a UPS through NUT.
+- **Power:** watts per machine without extra hardware (see "Power per machine"), or from Shelly, Tasmota or Home Assistant smart plugs, and load, battery and runtime from a UPS through NUT.
 - **Alerts:** ntfy (phone push), Discord DMs from your own bot, Discord or Slack channels, Gotify, Telegram, email or any webhook. It alerts on down and recovered, disk over a limit, CPU too hot, UPS on battery and UPS battery low. One failed check is treated as a blip. Two in a row count as down, and you can change that.
 - **The planner is built in:** the Homelab planner runs at `/planner` and saves your plan on the server. "From your plan" in the editor adds its gear and services with one click. `import_plan.py` still turns a planner export into a starting config file.
 
@@ -278,6 +278,46 @@ url = "http://192.168.1.50"     # the inverter's local address
 ```
 
 The page gets a **Solar** card: what the panels produce now, what the house uses, what goes to or comes from the grid, today's energy, and how much of your lab's power the sun covers. The details page adds charts for 1 hour to 30 days, energy per day for the last 30 days, and how much of your solar you use yourself. House use and the grid need a Fronius Smart Meter; without one you see production only. The bot has `/solar`, and the weekly report lists the week's energy and best day. If the inverter stops answering for 10 minutes you get an alert. Solar history is kept for a year.
+
+## Power per machine
+
+Each physical machine shows its watts, with history, kWh per month and a total for the lab. The page always says where the number comes from. It uses the best source a machine has:
+
+1. **A smart plug** (`power = {...}` in config.toml): measured.
+2. **IPMI**, on servers: measured by the server's own power supplies. Needs `ipmitool` (`apt install ipmitool`, then run `install.sh` again). You also get an alert when a power supply fails or loses mains power.
+3. **The processor's own energy counters** (Intel, and most AMD since Zen), for processor and memory, plus NVIDIA graphics cards through `nvidia-smi`. Those are real readings. The board, drives, fans and power supply losses can't be read, so they're added as a **base load**: a guess of 25 W plus 5 W per hard disk, until you set it in the editor or calibrate the machine.
+4. **Idle and full-load watts** you set in the editor, for machines without energy counters. The power then follows the CPU load.
+
+VMs and LXCs show no watts, because their host's reading already includes them.
+
+### Calibrate a machine with your solar meter
+
+If the dashboard reads a Fronius inverter with a Smart Meter, that meter can measure your machines too. The script switches the machine between idle and full load a few times, then turns it off once, and the dashboard sees how much the house total changes.
+
+Run it once per machine, after dark (panels at 0 W) and when the house is quiet:
+
+```sh
+sudo python3 /opt/homelab-agent/calibrate.py               # start now
+sudo python3 /opt/homelab-agent/calibrate.py --at 23:30    # or at a set time
+sudo python3 /opt/homelab-agent/calibrate.py --status      # how far it is
+```
+
+- It takes about 25 minutes in total. After about 15 minutes **the machine turns off and starts again by itself** about 7 minutes later. Everything on it is offline for that time. Alerts for it wait 15 minutes, so you only hear about it if it doesn't come back. If it stays off, press its power button, and look for "RTC alarm" or "wake on RTC" in its BIOS.
+- You get a message with the result. If a fridge or heat pump switched at the wrong moment, it says so and nothing changes. Then run it again on a quieter evening.
+- `--no-shutdown` runs only the load test, `--cancel` stops it.
+- The machine has to be on the same house connection as the meter. Run it again after changing hardware.
+
+### TrueNAS
+
+TrueNAS replaces its system folders with every update, so the agent runs from a folder on one of your pools and TrueNAS starts it. In the TrueNAS shell:
+
+```sh
+cd /mnt/tank            # one of your pools
+sudo git clone https://github.com/AreaMonster/homelab_status.git
+sudo sh homelab_status/agent/install.sh truenas
+```
+
+This adds a Post Init command under System > Advanced Settings > Init/Shutdown Scripts. To update: `cd /mnt/tank/homelab_status && sudo git pull && sudo sh agent/install.sh truenas`. The calibration is at `/mnt/tank/homelab_status/agent/calibrate.py`.
 
 ## Early warnings
 

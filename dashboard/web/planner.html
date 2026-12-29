@@ -563,14 +563,14 @@ function renderPower(){
     [money(t.wish),'on the wishlist'],
     ...(()=>{if(!LIVE)return[];const m=S.devices.filter(d=>d.status==='owned').map(d=>[d,liveInfo(d)]).filter(([,L])=>L&&L.watts!=null);
       const ups=(LIVE.ups||[]).reduce((a,u)=>a+(u.data?.watts||0),0),out=[];
-      if(m.length){const w=m.reduce((a,[,L])=>a+L.watts,0),est=m.reduce((a,[d])=>a+d.watts,0);out.push([Math.round(w)+' W',`measured now on ${m.length} device${m.length>1?'s':''} (you estimated ${est} W for them)`]);}
+      if(m.length){const w=m.reduce((a,[,L])=>a+L.watts,0),est=m.reduce((a,[d])=>a+d.watts,0);out.push([Math.round(w)+' W',`drawn now by ${m.length} device${m.length>1?'s':''}, says the dashboard (you estimated ${est} W for them)`]);}
       if(ups)out.push([Math.round(ups)+' W',`at the UPS right now, about ${money(ups*24*30.4/1000*S.settings.kwh)}/month`]);
       return out;})()
   ].map(([b,s])=>`<div class="big"><b ${(s.startsWith('UPS')&&load>80)?'class="bad"':''}>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
   const bar=(list,key,fmt)=>{const mx=Math.max(1,...list.map(d=>d[key]));return list.length?list.map(d=>`<div class="bar"><span class="n" title="${esc(d.name)}">${esc(d.name)}</span><span class="t"><i class="${d.status==='planned'?'pl':d.status==='wish'?'ws':''}" style="width:${(d[key]/mx*100).toFixed(1)}%"></i></span><span class="v">${esc(fmt(d[key]))}</span></div>`).join(''):'<p class="empty">Nothing to show yet.</p>';};
   const pl=S.devices.filter(d=>(d.watts>0||liveInfo(d)?.watts!=null)&&inScope(d)).map(d=>{const L=liveInfo(d);return{...d,watts:L?.watts!=null?Math.round(L.watts):d.watts,measured:L?.watts!=null,est:d.watts};}).sort((a,b)=>b.watts-a.watts);
   $('#pBars').innerHTML=bar(pl,'watts',w=>w+' W');
-  if(LIVE)$('#pBars').querySelectorAll('.bar').forEach((el,i)=>{const d=pl[i];if(d?.measured){el.querySelector('.v').textContent=d.watts+' W now';el.title=`Measured by the dashboard. Your estimate: ${d.est} W.`;}});
+  if(LIVE)$('#pBars').querySelectorAll('.bar').forEach((el,i)=>{const d=pl[i];if(d?.measured){el.querySelector('.v').textContent=d.watts+' W now';el.title=`From the dashboard. Your estimate: ${d.est} W.`;}});
   $('#cBars').innerHTML=bar(S.devices.filter(d=>d.cost>0).sort((a,b)=>b.cost-a.cost),'cost',money)+'<p class="note">Solid bars are owned, striped are planned, outlined are on the wishlist.</p>';
 }
 

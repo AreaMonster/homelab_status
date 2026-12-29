@@ -4,6 +4,7 @@
 #   sudo sh install.sh vm          virtual machines and LXC containers
 #   sudo sh install.sh baremetal   physical machines (adds temperatures, SMART, ZFS/RAID health)
 #   sudo sh install.sh proxmox     a Proxmox VE node (adds its VMs, containers, storage, quorum)
+#   sudo sh install.sh truenas     TrueNAS (run it from a folder on one of your pools)
 #   sudo sh install.sh             works out which one fits
 #
 # Optional: AGENT_TOKEN=secret sudo -E sh install.sh proxmox   (the collector then needs token = "secret")
@@ -11,9 +12,36 @@ set -e
 # Work from the folder this script is in, wherever it's run from.
 cd "$(dirname "$0")"
 PROFILE="${1:-auto}"
-case "$PROFILE" in auto|vm|baremetal|proxmox) ;; *) echo "Unknown version '$PROFILE'. Use vm, baremetal, proxmox or leave it out."; exit 1;; esac
+case "$PROFILE" in auto|vm|baremetal|proxmox|truenas) ;; *) echo "Unknown version '$PROFILE'. Use vm, baremetal, proxmox, truenas or leave it out."; exit 1;; esac
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo."; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is needed first (apt install python3)."; exit 1; }
+
+if [ "$PROFILE" = auto ] && [ -x /usr/bin/midclt ]; then PROFILE=truenas; fi
+if [ "$PROFILE" = truenas ]; then
+  # TrueNAS replaces its system folders with every update, so nothing is installed
+  # there. The agent runs from this folder, started by a TrueNAS "Post Init" script.
+  DIR=$(pwd -P)
+  command -v midclt >/dev/null || { echo "This isn't TrueNAS. Use baremetal instead."; exit 1; }
+  case "$DIR" in /mnt/*/*) ;; *) echo "Put the repo on one of your pools first, like /mnt/tank/homelab_status, and run this from there."; exit 1;; esac
+  case "$DIR" in *[!A-Za-z0-9/._-]*) echo "The folder's path may only have letters, digits, dots, dashes and underscores."; exit 1;; esac
+  umask 077
+  { echo "AGENT_TOKEN='${AGENT_TOKEN:-}'"; echo "AGENT_DOCKER='${AGENT_DOCKER:-1}'"; } > truenas.env
+  sh truenas-start.sh
+  CMD="sh $DIR/truenas-start.sh"
+  if midclt call initshutdownscript.query 2>/dev/null | grep -qF "$CMD"; then
+    echo "It already starts with TrueNAS."
+  elif midclt call initshutdownscript.create "{\"type\": \"COMMAND\", \"command\": \"$CMD\", \"when\": \"POSTINIT\", \"enabled\": true, \"timeout\": 30, \"comment\": \"Homelab dashboard agent\"}" >/dev/null 2>&1; then
+    echo "Added to TrueNAS under System > Advanced Settings > Init/Shutdown Scripts, so it starts with the machine."
+  else
+    echo "Couldn't add it to TrueNAS's start-up. Add it by hand under System > Advanced Settings > Init/Shutdown Scripts:"
+    echo "  Type: Command   When: Post Init   Command: $CMD"
+  fi
+  sleep 7
+  systemctl is-active --quiet homelab-agent || { echo "The agent didn't start. See: journalctl -u homelab-agent"; exit 1; }
+  echo
+  echo "Agent (TrueNAS) is running on port 9101. Add this host on the dashboard with the address $(hostname -I 2>/dev/null | awk '{print $1}')"
+  exit 0
+fi
 
 if [ "$PROFILE" = auto ]; then
   PROFILE=$(python3 -c "import sys; sys.path.insert(0, '.'); import agent; print(agent.detect_profile()[0])")
@@ -30,6 +58,15 @@ if [ "$PROFILE" != vm ] && ! command -v smartctl >/dev/null; then
 fi
 
 install -D -m 755 agent.py /opt/homelab-agent/agent.py
+if [ "$PROFILE" = baremetal ]; then
+  install -m 755 calibrate.py /opt/homelab-agent/calibrate.py   # see "Power per machine" in the README
+fi
+if [ "$PROFILE" != vm ] && command -v ipmitool >/dev/null; then
+  # Servers with IPMI measure their own power. Load its drivers now and at every start.
+  if modprobe ipmi_si 2>/dev/null && modprobe ipmi_devintf 2>/dev/null; then
+    printf 'ipmi_si\nipmi_devintf\n' > /etc/modules-load.d/homelab-agent.conf
+  fi
+fi
 
 if [ "$PROFILE" = vm ]; then
   # Needs no special rights: run as a throwaway user.

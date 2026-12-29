@@ -80,6 +80,9 @@ drive_temp_warn = 55         # °C that triggers a drive temperature alert (bare
 #   power     = { type = "shelly", url = "http://<plug-ip>" }
 #               types: shelly (Plus/Pro/Gen3+), shelly_gen1, tasmota,
 #               homeassistant (also needs token = "...", entity = "sensor.x_power")
+#   power_base = 40          # W for board, drives, fans and power supply (default: calibration, or a guess)
+#   power_idle = 10          # W when idle and ...
+#   power_max  = 65          # ... at full load, for machines that can't measure their own processor
 #   disk_warn = 85, temp_warn = 75          override the [alerts] limits
 #   token     = "..."                       if the agent has AGENT_TOKEN set
 #   alert     = false                       show it, but don't notify

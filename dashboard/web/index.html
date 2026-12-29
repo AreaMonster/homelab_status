@@ -595,7 +595,7 @@ function render(){
     {v:`${hosts.length-off.length}/${hosts.length}`,l:'hosts online',c:off.length?'bad':'',x:ratio(hosts.length-off.length,hosts.length)},
     {v:upAll==null?'–':fmtUp(upAll),l:`average uptime, last ${rangeName()}`,c:upAll!=null&&upAll<99?'warn':''},
     ...(sol.length?[{v:fmtW(pvNow),l:`solar now, ${fmtKwh(pvDay)} today`}]:[]),
-    ...(watts?[{v:Math.round(watts)+' W',l:S.ups.length?'lab power at the UPS':'lab power draw'}]:[]),
+    ...(watts?[{v:(!S.ups.length&&S.hosts.some(h=>h.watts!=null&&pwGuess(h))?'~':'')+Math.round(watts)+' W',l:S.ups.length?'lab power at the UPS':'lab power draw'}]:[]),
     ...inet.map(n=>({v:n.status==='down'?'Offline':n.status==='unknown'?'–':fmtMs(n.ms),l:`internet ping${inet.length>1?' at '+n.site:''}${n.speed?.down!=null?`, ↓ ${fmtMbit(n.speed.down)}`:''}`,c:n.status==='down'?'bad':n.status==='warn'?'warn':''})),
     ...(netOn.length?[{v:`↓${fmtRate(rx).replace(/\.\d /,' ')}`,l:`lab traffic now, ↑${fmtRate(tx).replace(/\.\d /,' ')} out`}]:[]),
     {v:worstDisk>=0?Math.round(worstDisk)+'%':'–',l:'fullest disk',c:worstDisk>=95?'bad':worstDisk>=85?'warn':''},
@@ -705,7 +705,7 @@ function renderHosts(){
         ${live&&net.rx!=null?`<span title="Network, received and sent"><b>↓ ${esc(fmtRate(net.rx))}</b> <b>↑ ${esc(fmtRate(net.tx))}</b></span>`:''}
         ${live&&io.read!=null?`<span title="Disk reads and writes">disk <b>${esc(fmtIO(io.read+io.write))}</b></span>`:''}
         ${live&&d.temp_c!=null?`<span>${d.temp_c>=h.temp_warn?ICON.warn.replace('aria-hidden','style="width:13px;height:13px;vertical-align:-2px;margin-right:4px" aria-hidden'):''}<b>${Math.round(d.temp_c)} °C</b> CPU</span>`:''}
-        ${h.watts!=null?`<span><b>${Math.round(h.watts)} W</b></span>`:''}
+        ${h.watts!=null?`<span title="Power, ${esc(pwHow(h))}"><b>${esc(pwText(h))}</b></span>`:''}
         ${live&&d.load1!=null?`<span><b>${d.load1.toFixed(2)}</b> load${d.cores?' · '+d.cores+' cores':''}</span>`:''}
         ${h.ping!=null?`<span><b>${esc(fmtMs(h.ping))}</b> ping</span>`:''}
       </div>
@@ -841,6 +841,20 @@ function flowHTML(n){
     ${lbl(330,206,fmtW(load),homeTxt)}
   </svg>`;}
 // today's energy as two split bars: where the sun went, and where the house got its power
+// where a host's watts come from, in words
+const pwOf=h=>h.data?.power||{};
+const pwGuess=h=>['estimated','calibrated'].includes(pwOf(h).kind);
+const pwText=h=>(pwGuess(h)?'~':'')+Math.round(h.watts)+' W';
+function pwHow(h){const p=pwOf(h);
+  return p.source==='ipmi'?'measured by the server itself':p.kind==='calibrated'?`estimated, calibrated against the house meter${p.err?` (give or take ${Math.round(p.err)} W)`:''}`
+    :p.source==='load'?'estimated from the CPU load':p.source==='fixed'?'a fixed figure you set':p.kind==='estimated'?`estimated${p.guess?', base load is a guess':''}`:'measured at the plug';}
+function powerHTML(h){const p=pwOf(h);if(h.watts==null||p.cpu==null)return '';
+  const rows=[['Processor',p.cpu,'var(--s1)'],['Memory',p.ram,'var(--s2)'],['Graphics card',p.gpu,'var(--s3)'],['Board, drives, fans, power supply',p.rest,'var(--dusk)']].filter(r=>r[1]!=null);
+  const sum=rows.reduce((a,r)=>a+r[1],0)||1;
+  return `<div class="dsec"><h3>Where the power goes <small>${esc(pwHow(h))}</small></h3><div class="split"><div class="bar">${rows.map(r=>`<i style="background:${r[2]};width:${(100*r[1]/sum).toFixed(2)}%"></i>`).join('')}</div>
+    <div class="key">${rows.map(r=>`<span><i style="background:${r[2]}"></i><b>${r[1]<10?r[1].toFixed(1):Math.round(r[1])} W</b> ${esc(r[0].toLowerCase())}</span>`).join('')}</div></div>
+    ${(p.gpu_list||[]).length>1?`<p class="hint">${p.gpu_list.map(g=>esc(g.name)+' '+Math.round(g.w)+' W').join(' · ')}</p>`:''}
+    ${p.guess?'<p class="hint">Processor, memory and graphics card are real readings. The rest is a guess until you calibrate this machine or set its base load in the editor.</p>':''}</div>`;}
 function splitHTML(t,meter){
   if(!meter||t.pv==null)return '';
   const bar=(parts,total)=>`<div class="bar">${parts.filter(p=>p[1]>0).map(([c,v])=>`<i style="background:${c};width:${(100*v/total).toFixed(2)}%"></i>`).join('')}</div>`;
@@ -1027,7 +1041,7 @@ async function openHost(id,quiet){
     ${io.read!=null?`<div class="kpi"><b>${esc(fmtIO(io.read))}</b><span>read · <b style="display:inline;font:inherit;color:var(--ink)">${esc(fmtIO(io.write))}</b> written</span>${(io.disks||[]).filter(x=>x.read||x.write||x.busy).length?`<div class="legend2">${io.disks.filter(x=>x.read||x.write||x.busy).map(x=>`<span>${esc(x.name)} ${esc(fmtPct(x.busy))} busy</span>`).join('')}</div>`:''}</div>`:''}
     ${d.load1!=null?`<div class="kpi"><b>${d.load1.toFixed(2)}</b><span>load · ${d.load5!=null?d.load5.toFixed(2)+' (5 min) · '+d.load15.toFixed(2)+' (15 min)':''}${d.cores?' on '+d.cores+' cores':''}</span></div>`:''}
     ${d.temp_c!=null?`<div class="kpi ${d.temp_c>=h.temp_warn?'bad':''}"><b>${Math.round(d.temp_c)} °C</b><span>CPU temperature (alert at ${h.temp_warn} °C)</span></div>`:''}
-    ${h.watts!=null?`<div class="kpi"><b>${Math.round(h.watts)} W</b><span>at the plug${S.kwh_month!=null?` · about ${S.kwh_month} kWh a month`:''}</span></div>`:''}
+    ${h.watts!=null?`<div class="kpi"><b>${esc(pwText(h))}</b><span>${esc(pwHow(h))}${S.kwh_month!=null?` · about ${S.kwh_month} kWh a month`:''}</span></div>`:''}
   </div></div>`:'';
   // disks with growth
   const G=D.disks||{};
@@ -1091,7 +1105,7 @@ async function openHost(id,quiet){
       ${S.rx_max!=null?kpi('↓ '+fmtRate(S.rx_max),'busiest download'):''}${S.watts_avg!=null?kpi(Math.round(S.watts_avg)+' W','average power'):''}
     </div>
     ${(()=>{const W=earlyWarnings(h);return W.length?`<div class="dsec"><h3>Early warnings <small>trends that point at trouble ahead</small></h3><ul class="inc">${W.map(w=>`<li>${w.c?ICON.warn:ICON.unk}<div>${esc(w.t)}<small>${esc(w.s)}</small></div></li>`).join('')}</ul></div>`:'';})()}
-    ${liveHTML}${updHTML}${svcHTML}
+    ${liveHTML}${live?powerHTML(h):''}${updHTML}${svcHTML}
     <div class="dsec"><h3>History <small>${esc(rangeName())} · hover or use arrow keys for exact values</small></h3><div class="grid2" id="dCharts"></div></div>
     ${disksHTML}${guestsHTML}${backHTML}${dockHTML}${procHTML}${healthHTML}
     <div class="dsec"><h3>Last 30 days <small>share of checks it answered, one bar per day</small></h3>${dailyHTML(D.daily)}</div>
@@ -1105,7 +1119,7 @@ async function openHost(id,quiet){
     has('disk')&&{label:'Fullest disk',yMax:100,fmt:pctF,series:[{key:'disk',name:'Fullest disk',color:SERIES[2]}]},
     has('load')&&{label:'Load'+(d.cores?` (${d.cores} cores)`:''),fmt:(v,a)=>v==null?'–':a?num(v):v.toFixed(2),series:[{key:'load',name:'Load',color:SERIES[0]}]},
     has('temp')&&{label:'CPU temperature',fmt:(v,a)=>v==null?'–':a?num(v)+'°':v.toFixed(1)+' °C',series:[{key:'temp',name:'Temperature',color:SERIES[1]}]},
-    has('watts')&&{label:'Power at the plug',fmt:(v,a)=>v==null?'–':a?num(v):v.toFixed(1)+' W',series:[{key:'watts',name:'Power',color:SERIES[2]}]},
+    has('watts')&&{label:'Power',fmt:(v,a)=>v==null?'–':a?num(v):v.toFixed(1)+' W',series:[{key:'watts',name:'Power',color:SERIES[2]}]},
     has('ping')&&{label:'Ping',fmt:(v,a)=>v==null?'–':a?num(v):fmtMs(v),series:[{key:'ping',name:'Ping',color:SERIES[0]}]},
   ].filter(Boolean);
   const box=$('#dCharts');
@@ -1370,9 +1384,12 @@ function showForm(kind,key){
     <label>Web UI link<input name="link" value="${esc(v.link)}" placeholder="https://192.168.1.241:8006" inputmode="url" autocomplete="off"><span class="hint">Optional. Opens when you click the name.</span></label>
     <label class="chk"><input type="checkbox" name="alert"${v.alert!==false?' checked':''}>Send an alert when it goes offline or a disk fills up</label>
     <label class="chk" data-for="agent"><input type="checkbox" name="guest_alerts"${v.guest_alerts!==false?' checked':''}>Alert when one of its VMs or containers stops (Proxmox)</label>
-    <details data-for="agent exporter"${v.token||v.disk_warn?' open':''}><summary>More options</summary><div>
+    <details data-for="agent exporter"${v.token||v.disk_warn||v.power_base!=null||v.power_idle!=null?' open':''}><summary>More options</summary><div>
       <label data-for="agent">Agent token<input name="token" type="password" value="${esc(v.token)}" autocomplete="off"><span class="hint">Only if you installed the agent with AGENT_TOKEN.</span></label>
       <label>Disk warning at<input name="disk_warn" inputmode="numeric" value="${esc(v.disk_warn)}" placeholder="90"><span class="hint">Percent full.</span></label>
+      <label data-for="agent">Base load (W)<input name="power_base" inputmode="decimal" value="${esc(v.power_base)}" placeholder="Leave empty to work it out"><span class="hint">What the board, drives, fans and power supply draw on top of the processor. Leave it empty to use the calibration, or a guess until there is one.</span></label>
+      <div class="two"><label>Idle power (W)<input name="power_idle" inputmode="decimal" value="${esc(v.power_idle)}"></label><label>Full-load power (W)<input name="power_max" inputmode="decimal" value="${esc(v.power_max)}"></label></div>
+      <p class="hint" style="margin:-6px 0 0">Only for machines that can't measure their own processor. The power is then estimated from the CPU load.</p>
     </div></details>`;
   }
   $('#mgTitle').textContent=(r?'Edit ':'Add a ')+noun;
@@ -1760,6 +1777,8 @@ const DEMO=(()=>{
         if(kind!=='ping'){data.net={rx:d.rx[L],tx:d.tx[L],nics:[{name:id==='pi'?'eth0':'enp1s0',rx:d.rx[L],tx:d.tx[L]}]};data.io={read:d.rd[L],write:d.wr[L],disks:[{name:id==='pi'?'mmcblk0':'nvme0n1',read:d.rd[L],write:d.wr[L],busy:+(rnd()*8).toFixed(1)}]};
           data.load5=+(data.load1*0.9).toFixed(2);data.load15=+(data.load1*0.85).toFixed(2);data.cpu={iowait:d.iowait[L],steal:0,cores:Array.from({length:data.cores},()=>+Math.min(100,data.cpu_pct*(0.3+rnd()*1.6)).toFixed(1))};}
         Object.assign(data,DEMO_EXTRA[id]||{});
+        if(watts!=null){const w=d.watts[L],c=+(w*{pve1:.42,nas:.2,ha:.38}[id]).toFixed(1),r=+(w*.05).toFixed(1);
+          data.power=id==='pve1'?{kind:'measured',source:'ipmi',cpu:c,ram:r,rest:+(w-c-r).toFixed(1)}:id==='nas'?{kind:'calibrated',source:'sensors',cpu:c,ram:r,base:38,err:3,rest:+(w-c-r).toFixed(1)}:{kind:'measured',source:'plug'};}
         return{id,name,kind,link,location:'Home',stale:false,online:true,since:now-20*86400,err:'',data,watts:watts==null?null:d.watts[L],ping:kind==='ping'?d.ping[L]:null,checked:now,disk_warn:85,temp_warn:80,has_power:watts!=null};});
       hs.find(x=>x.id==='nas').forecast={disks:[{mount:'/mnt/tank',full_days:29.8,per_day:95e9}],mem:null};
       hs.find(x=>x.id==='ha').forecast={disks:[],mem:{now:81,per_day:3.2,days:3,full_days:4.4,r2:0.93}};

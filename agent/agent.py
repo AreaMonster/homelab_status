@@ -14,7 +14,9 @@ automatically:
              health (a VM has no real sensors).
   baremetal  physical machines: everything above, plus CPU and drive
              temperatures, SMART health per drive, ZFS pool and mdadm RAID
-             health. SMART needs smartmontools and root.
+             health. SMART needs smartmontools and root. Power: watts of the
+             CPU and RAM (Intel/AMD energy counters), NVIDIA cards, and servers
+             that measure themselves (IPMI, needs ipmitool).
   proxmox    a Proxmox VE node: everything in baremetal, plus every VM and
              container on the node (running or stopped, CPU, memory), Proxmox
              storage usage (LVM-thin, Ceph, PBS, NFS...) and cluster quorum.
@@ -32,10 +34,12 @@ Environment variables
   AGENT_DOCKER   0 to leave Docker containers out (default 1: read them from
                  the Docker socket when it's there)
   DOCKER_SOCKET  path to the Docker socket (default /var/run/docker.sock)
+  AGENT_INSTALL  where a TrueNAS install lives (set by install.sh truenas)
   HOST_ROOT      prefix for /proc, /sys and mount points when the agent runs
                  in a container (default: empty)
 """
 import argparse
+import glob
 import http.client
 import json
 import os
@@ -46,8 +50,10 @@ import subprocess
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get("HOST_ROOT", "").rstrip("/")
 # Network filesystems are left out on purpose: a dead NFS server would hang statvfs.
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs",
@@ -55,7 +61,7 @@ REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiser
 PROFILES = ("vm", "baremetal", "proxmox")
 SKIP_MOUNT_PREFIXES = ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers", "/run", "/proc", "/sys")
 
-VERSION = "2026.12.12.5"   # bump only when this file changes; the dashboard compares agents with this
+VERSION = "2026.12.29.1"   # bump only when this file changes; the dashboard compares agents with this
 
 
 def _p(path):
@@ -230,6 +236,10 @@ class Sampler(threading.Thread):
             self._procs(dt)
 
 
+def is_truenas():
+    return os.path.exists(_p("/usr/bin/midclt"))
+
+
 def system_info():
     """Facts that don't change while the agent runs."""
     osr = {}
@@ -242,7 +252,10 @@ def system_info():
             model = line.partition(":")[2].strip()
             break
     model = re.sub(r"\s+", " ", re.sub(r"\((R|TM)\)|CPU @.*$|\d+-Core Processor", "", model)).strip()
-    return {"os": osr.get("PRETTY_NAME", ""), "kernel": _read("/proc/sys/kernel/osrelease").strip(),
+    name = osr.get("PRETTY_NAME", "")
+    if is_truenas():
+        name = f"TrueNAS {_read('/etc/version').strip()[:40]}".strip()
+    return {"os": name, "kernel": _read("/proc/sys/kernel/osrelease").strip(),
             "cpu_model": model[:80], "arch": os.uname().machine}
 
 
@@ -578,6 +591,8 @@ def _ver_key(v):
 def updates_scan():
     """Pending package updates (counted from the apt lists the system keeps fresh
     itself) and whether a reboot is needed. Never installs or downloads anything."""
+    if is_truenas():
+        return {"error": "TrueNAS updates itself as a whole"}
     out = {}
     rc, txt = _run(["apt-get", "-s", "-q", "-o", "Debug::NoLocking=1", "-o", "Dir::Cache::pkgcache=",
                     "-o", "Dir::Cache::srcpkgcache=", "dist-upgrade"], timeout=120)
@@ -764,6 +779,177 @@ def backup_scan():
             "covered": sorted(covered), "exclude": sorted(exclude), "runs": runs[:10], "errors": errors[:5]}
 
 
+# --------------------------------------------------------------------------
+# Power
+# --------------------------------------------------------------------------
+
+def rapl_read():
+    """The CPU's own energy counters: {zone: (kind, joules, wraps at joules)}.
+
+    Only whole packages and RAM. "core" and "uncore" are parts of the package, and
+    "psys" (the whole board) is wired up wrong on too many boards to trust."""
+    out = {}
+    for d in glob.glob(_p("/sys/class/powercap/intel-rapl:*")):
+        z = d[len(ROOT):]
+        name = _read(z + "/name").strip()
+        kind = "cpu" if name.startswith("package") else "ram" if name == "dram" else None
+        uj = _read(z + "/energy_uj").strip()
+        if kind and uj.isdigit():
+            top = _read(z + "/max_energy_range_uj").strip()
+            out[os.path.basename(z)] = (kind, int(uj) / 1e6, int(top) / 1e6 if top.isdigit() else 0)
+    return out
+
+
+def rapl_joules(a, b):
+    """Joules used between two readings, per kind. The counters wrap around."""
+    out = {}
+    for z, (kind, j1, top) in b.items():
+        if z in a:
+            d = j1 - a[z][1]
+            if d < 0:
+                d += top
+            if d >= 0:
+                out[kind] = out.get(kind, 0.0) + d
+    return out
+
+
+def gpu_power():
+    """Watts per NVIDIA card, read by the card itself."""
+    rc, txt = _run(["nvidia-smi", "--query-gpu=name,power.draw", "--format=csv,noheader,nounits"], timeout=15)
+    out = []
+    for line in txt.splitlines() if rc == 0 else []:
+        name, _, w = line.rpartition(",")
+        try:
+            out.append({"name": name.replace("NVIDIA", "").strip()[:60], "w": round(float(w), 1)})
+        except ValueError:
+            continue   # "[N/A]": the card doesn't measure itself
+    return out
+
+
+def parse_psus(txt):
+    """`ipmitool sdr type "Power Supply"` -> [{n, w, ok, detail}], one per power supply.
+    Boards list the same supply on several lines, so lines are grouped by entity (10.1, 10.2...)."""
+    sup = {}
+    for line in txt.splitlines():
+        c = [x.strip() for x in line.split("|")]
+        if len(c) < 5 or not re.fullmatch(r"10\.\d+", c[3]):
+            continue
+        name, ent, val = c[0], c[3], c[4]
+        x = sup.setdefault(ent, {"n": int(ent.split(".")[1]), "w": None, "here": False, "bad": []})
+        m = re.search(r"([\d.]+) Watts", val)
+        if m:
+            x["w"] = max(x["w"] or 0.0, float(m.group(1)))
+        if re.search(r"presence detected|device present", val, re.I):
+            x["here"] = True
+        if not re.search(r"presence|output|redundan", name, re.I):
+            for k, t in (("ac lost", "no mains power"), ("failure detected", "failure detected"),
+                         ("predictive failure", "about to fail"), ("config error", "configuration error")):
+                if k in val.lower():
+                    x["bad"].append(t)
+    out = []
+    for x in sorted(sup.values(), key=lambda x: x["n"]):
+        if x["here"]:
+            # without mains it always reports a failure too: name the cause only
+            bad = [b for b in x["bad"] if b.startswith("no mains")] or x["bad"]
+            out.append({"n": x["n"], "w": x["w"], "ok": not bad, "detail": ", ".join(bad) or "OK"})
+    return out
+
+
+def ipmi_power():
+    """A server's own power reading: {"w": watts or None, "psus": [...]}, or None without IPMI."""
+    if not any(os.path.exists(p) for p in ("/dev/ipmi0", "/dev/ipmi/0", "/dev/ipmidev/0")):
+        return None
+    psus = parse_psus(_run(["ipmitool", "sdr", "type", "Power Supply"], timeout=40)[1])
+    _, txt = _run(["ipmitool", "dcmi", "power", "reading"], timeout=20)
+    m = re.search(r"Instantaneous power reading:\s*(\d+) Watts", txt)
+    w = float(m.group(1)) if m else 0.0
+    if not w:
+        w = sum(x["w"] or 0 for x in psus)
+    return {"w": round(w, 1) or None, "psus": psus}
+
+
+def count_hdds():
+    """Spinning disks: each one draws a few watts that nothing in the machine measures."""
+    n = 0
+    for d in glob.glob(_p("/sys/block/sd*")):
+        z = d[len(ROOT):]
+        if _read(z + "/queue/rotational").strip() == "1" and _read(z + "/size").strip() not in ("", "0"):
+            n += 1
+    return n
+
+
+class PowerMeter(threading.Thread):
+    """Averages of the last half minute, so one short spike between two checks doesn't mislead."""
+
+    def __init__(self, every=5, keep=30):
+        super().__init__(daemon=True)
+        self.every, self.keep = every, keep
+        self.rapl = deque()
+        self.gpu = deque()
+        self.hdds = count_hdds()
+
+    def run(self):
+        n = 0
+        while True:
+            try:
+                now = time.monotonic()
+                r = rapl_read()
+                if r:
+                    self.rapl.append((now, r))
+                if n % 2 == 0 and shutil.which("nvidia-smi"):
+                    self.gpu.append((now, gpu_power()))
+                for q in (self.rapl, self.gpu):
+                    while len(q) > 2 and now - q[0][0] > self.keep + 1:
+                        q.popleft()
+            except Exception as e:  # noqa: BLE001
+                print("power reading failed:", repr(e), flush=True)
+            n += 1
+            time.sleep(self.every)
+
+    def value(self):
+        out, r = {}, list(self.rapl)
+        if len(r) > 1:
+            (t0, a), (t1, b) = r[0], r[-1]
+            for kind, j in rapl_joules(a, b).items():
+                out[kind] = round(j / (t1 - t0), 1)
+        g = [x for _, x in self.gpu if x]
+        if g:
+            last = g[-1]
+            for i, c in enumerate(last):
+                w = [x[i]["w"] for x in g if len(x) == len(last)]
+                last[i] = {**c, "w": round(sum(w) / len(w), 1)}
+            out["gpu"] = last
+        if out:
+            out["hdds"] = self.hdds
+        return out
+
+
+# Two small files link this agent with calibrate.py on the same machine:
+# METER_FILE holds what the dashboard says about the house meter (from its requests),
+# CAL_FILE holds where the calibration is and what it found.
+METER_FILE = os.environ.get("AGENT_METER_FILE", "/run/homelab-agent-meter.json")
+CAL_FILE = os.environ.get("AGENT_CAL_FILE", os.path.join(HERE, "power.json"))
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, data):
+    try:
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+        return True
+    except OSError:
+        return False
+
+
 class Extras:
     """The profile-specific parts of a snapshot, refreshed in the background."""
 
@@ -772,10 +958,12 @@ class Extras:
         self.smart = Background(smart_scan, 600) if profile in ("baremetal", "proxmox") else None
         self.pve = Background(proxmox_scan, 20) if profile == "proxmox" else None
         self.backups = Background(backup_scan, 1800) if profile == "proxmox" else None
+        self.power = PowerMeter() if profile in ("baremetal", "proxmox") else None
+        self.ipmi = Background(ipmi_power, 30) if profile in ("baremetal", "proxmox") else None
         self.docker = Background(docker_scan, 20)
         self.updates = Background(updates_scan, 6 * 3600)
         self.images = Background(image_updates_scan, 6 * 3600)
-        for t in (self.smart, self.pve, self.backups, self.docker, self.updates, self.images):
+        for t in (self.smart, self.pve, self.backups, self.docker, self.updates, self.images, self.power, self.ipmi):
             if t:
                 t.start()
 
@@ -811,6 +999,20 @@ class Extras:
                         c["update"] = imgs[c["image"]]
         if isinstance(self.updates.value, dict) and "error" not in self.updates.value:
             data["updates"] = self.updates.value
+        if self.power:
+            pw, ip = self.power.value(), self.ipmi.value
+            if isinstance(ip, dict) and "error" not in ip:
+                if ip["w"]:
+                    pw["ipmi"] = ip["w"]
+                if ip["psus"]:
+                    pw["psus"] = ip["psus"]
+                    health += [{"name": f"Power supply {x['n']}", "ok": x["ok"], "detail": x["detail"], "kind": "psu"}
+                               for x in ip["psus"]]
+            cal = read_json(CAL_FILE)
+            if cal:
+                pw["cal"] = cal
+            if pw:
+                data["power"] = pw
         data["health"] = health
         if self.profile == "vm":
             data["temp_c"] = None  # a VM's "sensors" are emulated
@@ -842,6 +1044,8 @@ def snapshot(cpu, extras=None):
     }
     data.update(memory())
     data.update(SYSINFO)
+    if os.environ.get("AGENT_INSTALL"):
+        data["install"] = os.environ["AGENT_INSTALL"]
     if extras:
         data["profile"] = extras.profile
         data["virt"] = getattr(extras, "virt", "")
@@ -867,6 +1071,9 @@ def serve():
     token = os.environ.get("AGENT_TOKEN", "")
     cpu = Sampler()
     cpu.start()
+    cal = read_json(CAL_FILE) if extras.power else None
+    if cal and cal.get("phase") == "off" and not args.print:
+        write_json(CAL_FILE, {**cal, "phase": "back"})   # started again after the calibration's shutdown
     if args.print:
         time.sleep(6)
         print(json.dumps(snapshot(cpu, extras), indent=2))
@@ -882,6 +1089,9 @@ def serve():
                 self.send_response(404)
                 self.end_headers()
                 return
+            seen = self.headers.get("X-Homelab-Meter")
+            if seen and extras.power:
+                write_json(METER_FILE, {"state": seen[:200], "ts": time.time()})
             body = json.dumps(snapshot(cpu, extras)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
