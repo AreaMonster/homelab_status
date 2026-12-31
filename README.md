@@ -317,6 +317,8 @@ sudo git clone https://github.com/AreaMonster/homelab_status.git
 sudo sh homelab_status/agent/install.sh truenas
 ```
 
+It shows each pool's real usage (datasets, snapshots and VM disks), drive health, apps and the VMs TrueNAS runs. TrueNAS counts in TiB and the dashboard in TB, so 5.33 TiB there is 5.86 TB here.
+
 This adds a Post Init command under System > Advanced Settings > Init/Shutdown Scripts. To update: `cd /mnt/tank/homelab_status && sudo git pull && sudo sh agent/install.sh truenas`. The calibration is at `/mnt/tank/homelab_status/agent/calibrate.py`.
 
 ## Early warnings

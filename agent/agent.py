@@ -49,6 +49,7 @@ import socket
 import subprocess
 import threading
 import time
+import zlib
 import urllib.parse
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,7 +62,7 @@ REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiser
 PROFILES = ("vm", "baremetal", "proxmox")
 SKIP_MOUNT_PREFIXES = ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers", "/run", "/proc", "/sys")
 
-VERSION = "2026.12.29.1"   # bump only when this file changes; the dashboard compares agents with this
+VERSION = "2026.12.31.1"   # bump only when this file changes; the dashboard compares agents with this
 
 
 def _p(path):
@@ -259,6 +260,17 @@ def system_info():
             "cpu_model": model[:80], "arch": os.uname().machine}
 
 
+def arc_reclaimable():
+    """ZFS keeps its read cache (ARC) outside the kernel's own cache figures, so Linux
+    counts it as used. All of it above the minimum is given back when needed."""
+    v = {}
+    for line in _read("/proc/spl/kstat/zfs/arcstats").splitlines():
+        p = line.split()
+        if len(p) == 3 and p[0] in ("size", "c_min") and p[2].isdigit():
+            v[p[0]] = int(p[2])
+    return max(0, v.get("size", 0) - v.get("c_min", 0))
+
+
 def memory():
     info = {}
     for line in _read("/proc/meminfo").splitlines():
@@ -268,10 +280,11 @@ def memory():
             info[k] = int(parts[0]) * 1024
     total = info.get("MemTotal", 0)
     avail = info.get("MemAvailable", info.get("MemFree", 0))
-    used = max(0, total - avail)
+    arc = min(arc_reclaimable(), max(0, total - avail))
+    used = max(0, total - avail - arc)
     swap_total = info.get("SwapTotal", 0)
     swap_used = max(0, swap_total - info.get("SwapFree", 0))
-    cache = info.get("Cached", 0) + info.get("Buffers", 0) + info.get("SReclaimable", 0)
+    cache = info.get("Cached", 0) + info.get("Buffers", 0) + info.get("SReclaimable", 0) + arc
     return {
         "mem_total": total,
         "mem_used": used,
@@ -281,6 +294,30 @@ def memory():
         "swap_used": swap_used,
         "swap_pct": round(100.0 * swap_used / swap_total, 1) if swap_total else None,
     }
+
+
+_POOLS = {"t": 0.0, "v": {}, "sets": []}
+
+
+def zfs_pools():
+    """{pool: (used, available)} with everything in it: datasets, snapshots and VM disks.
+    A mount only knows about its own dataset, which can be nearly empty in a full pool."""
+    if not _POOLS["t"] or time.monotonic() - _POOLS["t"] > 30:
+        rc, out = _run(["zfs", "list", "-Hp", "-d", "1", "-t", "filesystem,volume",
+                        "-o", "name,used,available,type"], timeout=10)
+        pools, sets = {}, []
+        for line in out.splitlines() if rc == 0 else []:
+            p = line.split("\t")
+            if len(p) != 4 or not p[1].isdigit() or not p[2].isdigit():
+                continue
+            pool, _, name = p[0].partition("/")
+            if not name:
+                pools[pool] = (int(p[1]), int(p[2]))
+            elif pool != "boot-pool" and (not name.startswith(".") or int(p[1]) >= 1 << 30):
+                sets.append({"pool": pool, "name": name[:80], "used": int(p[1]), "vol": p[3] == "volume"})
+        sets.sort(key=lambda x: (x["pool"], -x["used"]))
+        _POOLS.update(t=time.monotonic(), v=pools or _POOLS["v"], sets=sets[:60] if pools else _POOLS["sets"])
+    return _POOLS["v"]
 
 
 def disks():
@@ -304,6 +341,12 @@ def disks():
             if key in seen_dev:
                 continue
             seen_dev.add(key)
+            if fs == "zfs" and key in zfs_pools():
+                used, free = zfs_pools()[key]
+                if used + free >= 1 << 30:
+                    out.append({"mount": f"{key} (ZFS pool)", "total": used + free, "used": used,
+                                "pct": round(100.0 * used / (used + free), 1)})
+                continue
         try:
             st = os.statvfs(_p(mnt) if ROOT else mnt)
         except OSError:
@@ -724,6 +767,64 @@ def proxmox_scan():
             "version": out.strip().split("/")[1] if rc == 0 and "/" in out else ""}
 
 
+_VM_TICKS = {}
+
+
+def _proc_usage(pid, cpus):
+    """CPU % (of the VM's own cores), memory and run time of a VM's process."""
+    try:
+        f = _read(f"/proc/{int(pid)}/stat").rpartition(")")[2].split()
+        ticks, start = int(f[11]) + int(f[12]), int(f[19])
+        rss = int(_read(f"/proc/{int(pid)}/statm").split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (TypeError, ValueError, IndexError):
+        return {}
+    hz, now = os.sysconf("SC_CLK_TCK"), time.monotonic()
+    old = _VM_TICKS.get((pid, start))
+    _VM_TICKS[(pid, start)] = (now, ticks)
+    out = {"mem": rss, "uptime_s": max(0, int(float(_read("/proc/uptime").split()[0]) - start / hz))}
+    if old and now > old[0]:
+        out["cpu_pct"] = round(min(100.0, 100 * (ticks - old[1]) / hz / (now - old[0]) / max(1, cpus or 1)), 1)
+    return out
+
+
+def truenas_scan():
+    """VMs and containers TrueNAS runs. Which kinds exist depends on its version."""
+    def call(method):
+        rc, out = _run(["midclt", "call", method], timeout=30)
+        try:
+            v = json.loads(out) if rc == 0 else []
+        except ValueError:
+            v = []
+        return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+    guests = []
+
+    def add(gid, kind, x, state, pid, cpus, maxmem):
+        running = str(state or "").upper() == "RUNNING"
+        guests.append({"id": gid, "type": kind, "name": str(x.get("name") or "")[:60],
+                       "status": "running" if running else str(state or "unknown").lower(),
+                       "cpu_pct": None, "cpus": cpus or None, "mem": None, "maxmem": maxmem or None,
+                       **(_proc_usage(pid, cpus) if running and pid else {})})
+
+    def num(v):
+        try:
+            return int(v or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    for x in call("vm.query"):
+        st = x.get("status") if isinstance(x.get("status"), dict) else {}
+        cpus = max(1, num(x.get("vcpus"))) * max(1, num(x.get("cores"))) * max(1, num(x.get("threads")))
+        add(num(x.get("id")), "vm", x, st.get("state"), st.get("pid"), cpus, num(x.get("memory")) << 20)
+    for x in call("container.query"):      # newer versions
+        st = x.get("status") if isinstance(x.get("status"), dict) else {}
+        add(100000 + num(x.get("id")), "ct", x, st.get("state"), None, 0, num(x.get("memory")) << 20)
+    for x in call("virt.instance.query"):  # 25.04
+        add(1000000 + zlib.crc32(str(x.get("id")).encode()) % 1000000, "vm" if x.get("type") == "VM" else "ct",
+            x, x.get("status"), None, num(x.get("cpu")), num(x.get("memory")))
+    return {"guests": sorted(guests, key=lambda g: g["id"])}
+
+
 def _pvesh(path, *args, timeout=30):
     rc, out = _run(["pvesh", "get", path, *args, "--output-format", "json"], timeout=timeout)
     if rc != 0:
@@ -957,13 +1058,14 @@ class Extras:
         self.profile = profile
         self.smart = Background(smart_scan, 600) if profile in ("baremetal", "proxmox") else None
         self.pve = Background(proxmox_scan, 20) if profile == "proxmox" else None
+        self.nas = Background(truenas_scan, 20) if is_truenas() and profile == "baremetal" else None
         self.backups = Background(backup_scan, 1800) if profile == "proxmox" else None
         self.power = PowerMeter() if profile in ("baremetal", "proxmox") else None
         self.ipmi = Background(ipmi_power, 30) if profile in ("baremetal", "proxmox") else None
         self.docker = Background(docker_scan, 20)
         self.updates = Background(updates_scan, 6 * 3600)
         self.images = Background(image_updates_scan, 6 * 3600)
-        for t in (self.smart, self.pve, self.backups, self.docker, self.updates, self.images, self.power, self.ipmi):
+        for t in (self.smart, self.pve, self.nas, self.backups, self.docker, self.updates, self.images, self.power, self.ipmi):
             if t:
                 t.start()
 
@@ -987,6 +1089,8 @@ class Extras:
                 health += v["health"]
             if self.backups and isinstance(self.backups.value, dict) and "error" not in self.backups.value:
                 data["backups"] = self.backups.value
+        if self.nas and isinstance(self.nas.value, dict) and self.nas.value.get("guests"):
+            data["guests"] = self.nas.value["guests"]
         dk = self.docker.value
         if isinstance(dk, dict):
             if "error" in dk:
@@ -1042,6 +1146,8 @@ def snapshot(cpu, extras=None):
         "temp_c": temperature(),
         "disks": disks(),
     }
+    if _POOLS["sets"]:
+        data["datasets"] = _POOLS["sets"]
     data.update(memory())
     data.update(SYSINFO)
     if os.environ.get("AGENT_INSTALL"):

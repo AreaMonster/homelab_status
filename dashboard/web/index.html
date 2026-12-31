@@ -1047,18 +1047,22 @@ async function openHost(id,quiet){
   const G=D.disks||{};
   const disksHTML=(d.disks||[]).length?`<div class="dsec"><h3>Disks and storage <small>growth is measured over the last 7 days</small></h3><div class="dtbl"><table>${th([['Mount'],['Used',1],['Size',1],['Full',1],['Change per day',1],['Full in',1]])}<tbody>${
     d.disks.map(x=>{const g=G[x.mount]||{};const fd=g.full_days;return `<tr data-v="${esc([x.mount,x.used,x.total,x.pct,g.per_day??'',fd??''].join('|'))}"><td>${esc(x.mount)}${x.alloc?' <small>allocated to VMs, not data written</small>':''}</td><td class="n">${esc(fmtBytes(x.used))}</td><td class="n">${esc(fmtBytes(x.total))}</td><td class="n">${mini(x.pct,x.alloc?101:h.disk_warn)}${esc(fmtPct(x.pct))}</td><td class="n">${g.per_day==null?'<small>measuring</small>':(g.per_day>=0?'+':'−')+esc(fmtBytes(Math.abs(g.per_day)))}</td><td class="n">${fd==null?'<small>'+(g.per_day!=null&&g.per_day<=1e6?'not growing':'–')+'</small>':`<span style="color:${fd<30?'var(--rose)':fd<90?'var(--warn)':'inherit'}">${fd<1?'under a day':fd<60?Math.round(fd)+' days':Math.round(fd/30)+' months'}</span>`}</td></tr>`;}).join('')}</tbody></table></div></div>`:'';
+  // what fills each ZFS pool
+  const ds=d.datasets||[],poolOf=n=>(d.disks||[]).find(x=>x.mount===n+' (ZFS pool)');
+  const setsHTML=ds.length?`<div class="dsec"><h3>Datasets <small>what fills each ZFS pool, with snapshots</small></h3><div class="dtbl"><table>${th([['Dataset'],['Kind'],['Used',1],['Share of the pool',1]])}<tbody>${
+    ds.map(x=>{const P=poolOf(x.pool),pc=P?.total?100*x.used/P.total:null;return `<tr data-v="${esc([x.pool+'/'+x.name,x.vol?1:0,x.used,pc??''].join('|'))}"><td><small>${esc(x.pool)}/</small>${esc(x.name)}</td><td>${x.vol?'Virtual disk':'Dataset'}</td><td class="n">${esc(fmtBytes(x.used))}</td><td class="n">${pc==null?'':mini(pc,101)+esc(fmtPct(pc,pc<10?1:0))}</td></tr>`;}).join('')}</tbody></table></div></div>`:'';
   // drives and health
   const hl=d.health||[],dr=d.drives||[];
   const healthHTML=hl.length||dr.length?`<div class="dsec"><h3>Health <small>${(()=>{const n=hl.filter(x=>!x.ok).length+dr.filter(x=>driveIssues(x).length).length;return n?n+' to look at':'all OK';})()}</small></h3><div class="grid2" style="gap:12px 28px">
     ${hl.length?`<div class="dtbl"><table>${th([['Check',0,false],['State',0,false]])}<tbody>${hl.map(x=>`<tr><td>${x.ok?ICON.up:ICON.down} ${esc(x.name)}</td><td>${esc(x.detail||'')}</td></tr>`).join('')}</tbody></table></div>`:''}
-    ${dr.length?`<div class="dtbl"><table>${th([['Drive'],['Temp',1],['Powered on',1]].concat(dr.some(x=>Object.keys(SMART_TXT).concat('wear_pct').some(k=>x[k]!=null))?[['Wear and errors',0,false]]:[]))}<tbody>${dr.map(x=>`<tr data-v="${esc([x.dev,x.temp_c??'',x.hours??''].join('|'))}"><td>${x.ok===false?ICON.down:x.temp_c>=(h.drive_temp_warn||55)||driveIssues(x).length?ICON.warn:ICON.up} ${esc((x.dev||'').replace('/dev/',''))} <small>${esc(x.model||'')}</small></td><td class="n">${x.temp_c!=null?Math.round(x.temp_c)+' °C':'–'}</td><td class="n">${x.hours!=null?(x.hours/24/365>=1?(x.hours/24/365).toFixed(1)+' years':Math.round(x.hours/24)+' days'):'–'}</td>${dr.some(y=>Object.keys(SMART_TXT).concat('wear_pct').some(k=>y[k]!=null))?`<td>${driveIssues(x).length?`<span style="color:var(--rose)">${esc(driveIssues(x).join(', '))}</span>`:`<small>${x.wear_pct!=null?esc(x.wear_pct+'% worn, no errors'):'no errors'}</small>`}</td>`:''}</tr>`).join('')}</tbody></table></div>`:''}
+    ${dr.length?`<div class="dtbl"><table>${th([['Drive'],['Temp',1],['Powered on',1]].concat(dr.some(x=>Object.keys(SMART_TXT).concat('wear_pct').some(k=>x[k]!=null))?[['Wear and errors',0,false]]:[]))}<tbody>${dr.map(x=>`<tr data-v="${esc([x.dev,x.temp_c??'',x.hours??''].join('|'))}"><td>${x.ok===false?ICON.down:x.temp_c>=(h.drive_temp_warn||55)||driveIssues(x).length?ICON.warn:ICON.up} ${esc((x.dev||'').replace('/dev/',''))} <small>${esc(x.model||'')}</small></td><td class="n">${x.temp_c!=null?Math.round(x.temp_c)+' °C':'–'}</td><td class="n">${x.hours!=null?(x.hours/24/365>=1?(x.hours/24/365).toFixed(1)+' years':(n=>n+(n===1?' day':' days'))(Math.round(x.hours/24))):'–'}</td>${dr.some(y=>Object.keys(SMART_TXT).concat('wear_pct').some(k=>y[k]!=null))?`<td>${driveIssues(x).length?`<span style="color:var(--rose)">${esc(driveIssues(x).join(', '))}</span>`:`<small>${x.wear_pct!=null?esc(x.wear_pct+'% worn, no errors'):'no errors'}</small>`}</td>`:''}</tr>`).join('')}</tbody></table></div>`:''}
   </div></div>`:'';
   // Proxmox guests
   const g=d.guests||[];
   const guestsHTML=g.length?`<div class="dsec"><h3>VMs and containers <small>${g.filter(x=>x.status==='running').length} of ${g.length} running · click a row for its charts</small></h3><div class="dtbl"><table>${th([['ID',1],['Name'],['Type'],['CPU',1],['Memory',1],['Disk',1],['Network',1],['Up for',1]].concat(d.backups?[['Last backup',1]]:[]))}<tbody>${
     [...g].sort((a,b)=>(b.status==='running')-(a.status==='running')||a.id-b.id).map(x=>{const on=x.status==='running',mp=x.maxmem?100*x.mem/x.maxmem:null,dp=x.maxdisk&&x.disk?100*x.disk/x.maxdisk:null;
-      return `<tr class="click ${on?'':'off'}" data-guest="${esc(x.id)}" data-v="${esc([x.id,x.name||'',x.type,on?x.cpu_pct:'',on?x.mem:'',x.disk||'',on?(x.net_in||0)+(x.net_out||0):'',on?x.uptime_s:'',d.backups?(guestBackup(d,x)?.last||0):''].join('|'))}"><td class="n">${on?ICON.up:ICON.unk} ${esc(x.id)}</td><td>${esc(x.name||'')}${x.tags?` <small>${esc(x.tags.replace(/;/g,', '))}</small>`:''}</td><td>${x.type==='ct'?'LXC':'VM'}${x.cpus?` <small>${esc(x.cpus)} cores</small>`:''}</td>
-        <td class="n">${on?mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1)):esc(x.status)}</td><td class="n">${on&&x.maxmem?mini(mp,95)+esc(fmtBytes(x.mem))+' <small>of '+esc(fmtBytes(x.maxmem))+'</small>':''}</td>
+      return `<tr class="click ${on?'':'off'}" data-guest="${esc(x.id)}" data-v="${esc([x.id,x.name||'',x.type,on?x.cpu_pct:'',on?x.mem:'',x.disk||'',on?(x.net_in||0)+(x.net_out||0):'',on?x.uptime_s:'',d.backups?(guestBackup(d,x)?.last||0):''].join('|'))}"><td class="n">${on?ICON.up:ICON.unk} ${x.id<1e5?esc(x.id):''}</td><td>${esc(x.name||'')}${x.tags?` <small>${esc(x.tags.replace(/;/g,', '))}</small>`:''}</td><td>${x.type==='ct'?'LXC':'VM'}${x.cpus?` <small>${esc(x.cpus)} cores</small>`:''}</td>
+        <td class="n">${on?(x.cpu_pct==null?'running':mini(x.cpu_pct)+esc(fmtPct(x.cpu_pct,1))):esc(x.status)}</td><td class="n">${on&&x.maxmem&&x.mem!=null?mini(mp,95)+esc(fmtBytes(x.mem))+' <small>of '+esc(fmtBytes(x.maxmem))+'</small>':''}</td>
         <td class="n">${dp!=null?esc(fmtPct(dp))+' <small>of '+esc(fmtBytes(x.maxdisk))+'</small>':x.maxdisk?'<small>'+esc(fmtBytes(x.maxdisk))+'</small>':''}</td><td class="n">${on&&x.net_in!=null?'↓'+esc(fmtRate(x.net_in))+' ↑'+esc(fmtRate(x.net_out)):''}</td><td class="n">${on&&x.uptime_s?esc(fmtDur(x.uptime_s)):''}</td>${d.backups?(()=>{const b=guestBackup(d,x);if(!b)return '<td></td>';
           const col=b.cls==='ok'?'':b.cls==='skip'?'color:var(--mute)':on?'color:var(--warn)':'';
           return `<td class="n" style="${col}" title="${esc(b.l?`${b.l.count||1} backup${(b.l.count||1)>1?'s':''} kept · newest on ${b.l.storage}${b.l.size?' · '+fmtBytes(b.l.size):''}${b.l.verified?' · verified '+b.l.verified:''}`:'')}">${esc(b.text)}</td>`;})():''}</tr>`;}).join('')}</tbody></table></div></div>`:'';
@@ -1107,7 +1111,7 @@ async function openHost(id,quiet){
     ${(()=>{const W=earlyWarnings(h);return W.length?`<div class="dsec"><h3>Early warnings <small>trends that point at trouble ahead</small></h3><ul class="inc">${W.map(w=>`<li>${w.c?ICON.warn:ICON.unk}<div>${esc(w.t)}<small>${esc(w.s)}</small></div></li>`).join('')}</ul></div>`:'';})()}
     ${liveHTML}${live?powerHTML(h):''}${updHTML}${svcHTML}
     <div class="dsec"><h3>History <small>${esc(rangeName())} · hover or use arrow keys for exact values</small></h3><div class="grid2" id="dCharts"></div></div>
-    ${disksHTML}${guestsHTML}${backHTML}${dockHTML}${procHTML}${healthHTML}
+    ${disksHTML}${setsHTML}${guestsHTML}${backHTML}${dockHTML}${procHTML}${healthHTML}
     <div class="dsec"><h3>Last 30 days <small>share of checks it answered, one bar per day</small></h3>${dailyHTML(D.daily)}</div>
     <div class="grid2"><div class="dsec"><h3>Outages</h3>${incidentsHTML(D.incidents,h.name)}</div><div class="dsec"><h3>Alerts</h3>${eventsHTML(D.events)}</div></div>`;
   const pctF=(v,a)=>v==null?'–':a?v+'%':v.toFixed(1)+'%',rateF=(v,a)=>v==null?'–':fmtRate(v).replace(/\.0 /,' '),ioF=(v,a)=>v==null?'–':fmtIO(v).replace(/\.0 /,' ');
@@ -1383,7 +1387,7 @@ function showForm(kind,key){
       <span class="hint" data-for="ping">An IP address or host name.</span></label>
     <label>Web UI link<input name="link" value="${esc(v.link)}" placeholder="https://192.168.1.241:8006" inputmode="url" autocomplete="off"><span class="hint">Optional. Opens when you click the name.</span></label>
     <label class="chk"><input type="checkbox" name="alert"${v.alert!==false?' checked':''}>Send an alert when it goes offline or a disk fills up</label>
-    <label class="chk" data-for="agent"><input type="checkbox" name="guest_alerts"${v.guest_alerts!==false?' checked':''}>Alert when one of its VMs or containers stops (Proxmox)</label>
+    <label class="chk" data-for="agent"><input type="checkbox" name="guest_alerts"${v.guest_alerts!==false?' checked':''}>Alert when one of its VMs or containers stops (Proxmox, TrueNAS)</label>
     <details data-for="agent exporter"${v.token||v.disk_warn||v.power_base!=null||v.power_idle!=null?' open':''}><summary>More options</summary><div>
       <label data-for="agent">Agent token<input name="token" type="password" value="${esc(v.token)}" autocomplete="off"><span class="hint">Only if you installed the agent with AGENT_TOKEN.</span></label>
       <label>Disk warning at<input name="disk_warn" inputmode="numeric" value="${esc(v.disk_warn)}" placeholder="90"><span class="hint">Percent full.</span></label>
@@ -1706,7 +1710,7 @@ const DEMO=(()=>{
       guests:[G(100,'docker-host','vm','running',14.2,9.8,16),G(101,'jellyfin','vm','running',22.5,5.1,8),G(102,'win11','vm','stopped',0,0,8),G(110,'vaultwarden','ct','running',0.4,0.2,0.5),G(111,'nginx-proxy','ct','running',0.8,0.3,1),G(112,'paperless','ct','running',2.1,1.6,2),G(113,'test-box','ct','stopped',0,0,1)],
       health:[{name:'ZFS pool rpool',ok:true,detail:'Online'},{name:'SMART nvme0 (Samsung 990 Pro)',ok:true,detail:'Passed'},{name:'SMART nvme1 (Samsung 990 Pro)',ok:true,detail:'Passed'}],
       drives:[{dev:'/dev/nvme0',model:'Samsung 990 Pro',temp_c:43,hours:9120,media_errors:0,wear_pct:7,spare_pct:100},{dev:'/dev/nvme1',model:'Samsung 990 Pro',temp_c:45,hours:9120,media_errors:0,wear_pct:6,spare_pct:100}]},
-    nas:{profile:'baremetal',
+    nas:{profile:'baremetal',datasets:[{pool:'tank',name:'media',used:14.9e12,vol:false},{pool:'tank',name:'backups',used:2.7e12,vol:false},{pool:'tank',name:'vm-homeassistant',used:64e9,vol:true}],
       health:[{name:'ZFS pool tank',ok:true,detail:'Online'},{name:'SMART sda (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdb (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdc (WD Red Plus 8TB)',ok:true,detail:'Passed'},{name:'SMART sdd (WD Red Plus 8TB)',ok:true,detail:'Passed'}],
       drives:['sda','sdb','sdc','sdd'].map((d,i)=>({dev:'/dev/'+d,model:'WD Red Plus 8TB',temp_c:36+i,hours:21500,realloc:i===2?8:0,pending:i===2?2:0,uncorrectable:0,crc:0}))},
     pi:{profile:'baremetal',health:[]},
@@ -1756,7 +1760,7 @@ const DEMO=(()=>{
     const w=avg('watts');
     return{uptime:{'24h':100,'7d':100,'30d':id==='pi'?99.93:100},daily,incidents:[],events:ev,
       summary:{cpu_avg:avg('cpu'),cpu_max:mx('cpu_max'),mem_avg:avg('mem'),mem_max:mx('mem'),temp_max:mx('temp'),watts_avg:w,kwh_month:w==null?null:+(w*0.72).toFixed(1),rx_max:mx('rx'),tx_max:mx('tx')},
-      disks:id==='nas'?{'/':{per_day:12e6,full_days:null},'/mnt/tank':{per_day:95e9,full_days:29.8}}:{'/':{per_day:id==='pve1'?2.1e9:150e6,full_days:id==='pve1'?476:null}}};};
+      disks:id==='nas'?{'/':{per_day:12e6,full_days:null},'tank (ZFS pool)':{per_day:95e9,full_days:29.8}}:{'/':{per_day:id==='pve1'?2.1e9:150e6,full_days:id==='pve1'?476:null}}};};
   let DEMO_STATE=null;
   return{
     history:(type,id,rng)=>cached(type+id+rng,()=>type==='service'?svcHist(id,rng):type==='host'?hostHist(id,rng):type==='guest'?guestHist(id,rng):type==='inet'?inetHist(rng):type==='solar'?solarHist(rng):upsHist(rng)),
@@ -1772,7 +1776,7 @@ const DEMO=(()=>{
         return{id,name,group,check,target,link:check==='http'?target:'',host,host_name:hostName,location:id==='public'?'VPS':'Home',stale:false,up,ms:up?d.ms[d.ms.length-1]:null,err:up?'':'Connection refused',since,checked:now,uptime,hours};});
       const hs=hosts.map(([id,name,kind,m,watts,link])=>{const d=cached('host'+id+'24h',()=>hostHist(id,'24h')),L=d.t.length-1;
         const data=kind==='ping'?{}:{cpu_pct:d.cpu[L],mem_pct:d.mem[L],mem_total:{pve1:64e9,nas:32e9,pi:8e9,ha:16e9}[id],temp_c:d.temp[L],load1:+(d.cpu[L]/25).toFixed(2),cores:{pve1:12,nas:4,pi:4,ha:4}[id],uptime_s:{pve1:19*86400,nas:43*86400,pi:61*86400,ha:8*86400}[id],
-          disks:id==='nas'?[{mount:'/',total:120e9,used:21e9,pct:17.5},{mount:'/mnt/tank',total:21.8e12,used:21.8e12*d.disk[L]/100,pct:d.disk[L]}]:[{mount:'/',total:{pve1:2e12,pi:64e9,ha:256e9}[id],used:{pve1:2e12,pi:64e9,ha:256e9}[id]*d.disk[L]/100,pct:d.disk[L]}]};
+          disks:id==='nas'?[{mount:'/',total:120e9,used:21e9,pct:17.5},{mount:'tank (ZFS pool)',total:21.8e12,used:21.8e12*d.disk[L]/100,pct:d.disk[L]}]:[{mount:'/',total:{pve1:2e12,pi:64e9,ha:256e9}[id],used:{pve1:2e12,pi:64e9,ha:256e9}[id]*d.disk[L]/100,pct:d.disk[L]}]};
         if(data.mem_total){data.mem_used=data.mem_total*data.mem_pct/100;data.mem_cache=(data.mem_total-data.mem_used)*0.55;}
         if(kind!=='ping'){data.net={rx:d.rx[L],tx:d.tx[L],nics:[{name:id==='pi'?'eth0':'enp1s0',rx:d.rx[L],tx:d.tx[L]}]};data.io={read:d.rd[L],write:d.wr[L],disks:[{name:id==='pi'?'mmcblk0':'nvme0n1',read:d.rd[L],write:d.wr[L],busy:+(rnd()*8).toFixed(1)}]};
           data.load5=+(data.load1*0.9).toFixed(2);data.load15=+(data.load1*0.85).toFixed(2);data.cpu={iowait:d.iowait[L],steal:0,cores:Array.from({length:data.cores},()=>+Math.min(100,data.cpu_pct*(0.3+rnd()*1.6)).toFixed(1))};}
@@ -1780,7 +1784,7 @@ const DEMO=(()=>{
         if(watts!=null){const w=d.watts[L],c=+(w*{pve1:.42,nas:.2,ha:.38}[id]).toFixed(1),r=+(w*.05).toFixed(1);
           data.power=id==='pve1'?{kind:'measured',source:'ipmi',cpu:c,ram:r,rest:+(w-c-r).toFixed(1)}:id==='nas'?{kind:'calibrated',source:'sensors',cpu:c,ram:r,base:38,err:3,rest:+(w-c-r).toFixed(1)}:{kind:'measured',source:'plug'};}
         return{id,name,kind,link,location:'Home',stale:false,online:true,since:now-20*86400,err:'',data,watts:watts==null?null:d.watts[L],ping:kind==='ping'?d.ping[L]:null,checked:now,disk_warn:85,temp_warn:80,has_power:watts!=null};});
-      hs.find(x=>x.id==='nas').forecast={disks:[{mount:'/mnt/tank',full_days:29.8,per_day:95e9}],mem:null};
+      hs.find(x=>x.id==='nas').forecast={disks:[{mount:'tank (ZFS pool)',full_days:29.8,per_day:95e9}],mem:null};
       hs.find(x=>x.id==='ha').forecast={disks:[],mem:{now:81,per_day:3.2,days:3,full_days:4.4,r2:0.93}};
       const ha=hs.find(x=>x.id==='ha'),hc=ha.data.containers.find(c=>c.name==='homeassistant');
       const svHA=sv.find(x=>x.id==='ha');svHA.container={name:hc.name,state:hc.state,status:hc.status,health:hc.health,cpu_pct:hc.cpu_pct,mem:hc.mem,restarts:0,image:hc.image,host:'ha',host_name:ha.name,auto:true};svHA.containers=[svHA.container];
@@ -1798,7 +1802,7 @@ const DEMO=(()=>{
         ups:[{id:'ups',name:'UPS 1500 VA',location:'Home',stale:false,online:true,err:'',data:{status:'OL',onbatt:false,lowbatt:false,load:u.load[u.load.length-1],watts:u.watts[u.watts.length-1],charge:100,runtime_s:2280,model:'Line-interactive 1500 VA'}}],
         events:[
           {ts:now-14*60,level:'critical',ref:'vaultwarden',title:'🔴 Vaultwarden is down',body:'Connection refused. Checked http://10.0.10.11:8080.'},
-          {ts:now-3*H-600,level:'warning',ref:'nas',title:'🟠 NAS (TrueNAS): /mnt/tank is 86% full',body:'3 TB left of 22 TB.'},
+          {ts:now-3*H-600,level:'warning',ref:'nas',title:'🟠 NAS (TrueNAS): tank (ZFS pool) is 86% full',body:'3 TB left of 22 TB.'},
           {ts:now-30.4*H,level:'ok',ref:'jellyfin',title:'✅ Jellyfin is back up',body:'Down for about 36 min. Responding in 24 ms.'},
           {ts:now-31*H,level:'critical',ref:'jellyfin',title:'🔴 Jellyfin is down',body:'Timed out. Checked http://10.0.10.11:8096.'},
           {ts:now-3*86400-5*3600+14*60,level:'warning',ref:'inet:home',title:'🌐 The internet at Home was down',body:'For about 14 min, while the probe kept checking.'},

@@ -48,7 +48,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "2026.12.29.1"   # bump together with the VERSION file on every release (agent/agent.py has its own)
+VERSION = "2026.12.31.1"   # bump together with the VERSION file on every release (agent/agent.py has its own)
 UA = f"homelab-dash/{VERSION}"
 LATEST_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/VERSION"
 AGENT_URL = "https://raw.githubusercontent.com/AreaMonster/homelab_status/master/agent/agent.py"
@@ -4175,11 +4175,12 @@ class Monitor:
             lines = [f"**{m['name']}**: {sum(1 for x in g if x.get('status') == 'running')} of {len(g)} running"]
             for x in sorted(g, key=lambda x: (x.get("status") != "running", x.get("id") or 0))[:20]:
                 on = x.get("status") == "running"
-                lines.append(f"{'🟢' if on else '⚪'} `{x.get('id')}` {x.get('name') or ''}"
-                             + (f" · CPU {x.get('cpu_pct') or 0:.0f}% · {self._bytes(x.get('mem'))}" if on else f" · {x.get('status')}"))
+                gid = f"`{x['id']}` " if (_num(x.get("id")) or 0) < 100000 else ""
+                lines.append(f"{'🟢' if on else '⚪'} {gid}{x.get('name') or ''}"
+                             + ((f" · CPU {x.get('cpu_pct') or 0:.0f}% · {self._bytes(x.get('mem'))}" if x.get("mem") else "") if on else f" · {x.get('status')}"))
             parts.append("\n".join(lines))
         if not parts:
-            return "No Proxmox node with the proxmox agent yet."
+            return "No Proxmox or TrueNAS machine with VMs yet."
         return {"title": "🖥️ VMs and LXCs", "color": self.PLUM, "description": "\n\n".join(parts)[:4000],
                 "buttons": [("Refresh", "refresh:vms")]}
 
